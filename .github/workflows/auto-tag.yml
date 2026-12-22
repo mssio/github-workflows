@@ -1,0 +1,169 @@
+# Reusable: tags and releases the next vX.Y.Z when a labeled PR is merged.
+# See README.md for the file to add to the calling repo.
+name: Auto-tag
+
+on:
+  workflow_call:
+    outputs:
+      released:
+        description: "'true' if this run released a version, otherwise 'false'"
+        # A skipped job or step sets no output, so fall back to 'false'.
+        value: ${{ jobs.auto-tag.outputs.released || 'false' }}
+      tag:
+        description: The release's tag, such as v1.4.0, or empty
+        value: ${{ jobs.auto-tag.outputs.tag }}
+
+jobs:
+  auto-tag:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    # One release at a time per repo. Without `queue: max`, GitHub cancels all
+    # but the newest waiting run, and those releases would be lost.
+    concurrency:
+      group: auto-tag-release
+      queue: max
+    outputs:
+      released: ${{ steps.release.outputs.released }}
+      tag: ${{ steps.release.outputs.tag }}
+
+    steps:
+      - name: Read the version bump from the PR labels
+        id: bump
+        env:
+          PR_LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          set -euo pipefail
+
+          # Dependabot puts `major`, `minor` or `patch` on its own PRs to
+          # describe the dependency, so there only `release:` labels count.
+          level=$(jq -r '
+            map(gsub("^\\s+|\\s+$"; "") | ascii_downcase) as $labels
+            | (env.PR_AUTHOR != "dependabot[bot]") as $short
+            | first(
+                ("major", "minor", "patch")
+                | select(. as $level | $labels | any(. == "release:" + $level or ($short and . == $level)))
+              ) // "none"
+          ' <<< "$PR_LABELS")
+          echo "Version bump: $level"
+          echo "level=$level" >> "$GITHUB_OUTPUT"
+
+      # Do not set `ref` to the merge commit: checkout refuses that for PRs
+      # from forks. The release step tags the merge commit by its SHA.
+      - name: Check out the full history
+        if: steps.bump.outputs.level != 'none'
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Tag and release
+        id: release
+        if: steps.bump.outputs.level != 'none'
+        env:
+          BUMP_LEVEL: ${{ steps.bump.outputs.level }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          # Lists vX.Y.Z tags, highest first, skipping any other tag.
+          # Arguments narrow the list, such as --contains SHA.
+          versions() {
+            git tag --list --sort=-v:refname "$@" |
+              { grep -E '^v(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$' || true; }
+          }
+
+          subject() { git for-each-ref --format='%(contents:subject)' "refs/tags/$1"; }
+
+          # Does going from version $1 to $2 include a bump of BUMP_LEVEL?
+          includes_bump() {
+            local old_major old_minor new_major new_minor _
+            IFS=. read -r old_major old_minor _ <<< "${1#v}"
+            IFS=. read -r new_major new_minor _ <<< "${2#v}"
+            case "$BUMP_LEVEL" in
+              major) ((new_major > old_major)) ;;
+              minor) ((new_major > old_major || (new_major == old_major && new_minor > old_minor))) ;;
+              *) true ;;
+            esac
+          }
+
+          # The last version without this PR, and all versions with it.
+          previous=$(versions --no-contains "$MERGE_SHA" | sed -n 1p)
+          containing=$(versions --contains "$MERGE_SHA")
+          tag=""
+
+          # A re-run reuses the tag that an earlier run made for this PR.
+          for candidate in $containing; do
+            if [ "$(subject "$candidate")" = "Release $candidate (PR #$PR_NUMBER)" ]; then
+              tag=$candidate
+              break
+            fi
+          done
+
+          # So does a tag someone put on the merge commit by hand. A tag made
+          # for another PR does not count: PRs can share a merge commit.
+          if [ -z "$tag" ]; then
+            on_commit=$(versions --points-at "$MERGE_SHA")
+            for candidate in $on_commit; do
+              if [[ "$(subject "$candidate")" != "Release $candidate (PR #"* ]]; then
+                tag=$candidate
+                break
+              fi
+            done
+          fi
+
+          if [ -z "$tag" ]; then
+            target=$MERGE_SHA
+            newest=$(sed -n 1p <<< "$containing")
+
+            # Runs do not always start in merge order, so a later PR may have
+            # released this one's changes already.
+            if [ -n "$newest" ]; then
+              if includes_bump "${previous:-v0.0.0}" "$newest"; then
+                echo "::notice::PR #$PR_NUMBER was already released in $newest. Nothing to do."
+                echo "released=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              # Tag that newer commit: MERGE_SHA would give older code a
+              # newer version.
+              target="$newest^{commit}"
+              echo "::warning::PR #$PR_NUMBER needs a $BUMP_LEVEL bump, but its changes already went out in $newest. Releasing the same code again with the right version."
+            fi
+
+            latest=$(versions | sed -n 1p)
+            latest=${latest:-v0.0.0}
+            IFS=. read -r major minor patch <<< "${latest#v}"
+            case "$BUMP_LEVEL" in
+              major) tag="v$((major + 1)).0.0" ;;
+              minor) tag="v$major.$((minor + 1)).0" ;;
+              patch) tag="v$major.$minor.$((patch + 1))" ;;
+              *) echo "::error::Unknown version bump: $BUMP_LEVEL"; exit 1 ;;
+            esac
+            echo "$latest -> $tag (PR #$PR_NUMBER)"
+
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$tag" "$target" -m "Release $tag (PR #$PR_NUMBER)"
+            git push origin "refs/tags/$tag"
+          fi
+
+          if ! gh release view "$tag" > /dev/null 2>&1; then
+            # GitHub marks every new release as the latest unless told not to,
+            # even when a re-run creates one for an older version.
+            options=(--latest=false)
+            if [ "$tag" = "$(versions | sed -n 1p)" ]; then
+              options=(--latest=true)
+            fi
+            if [ -n "$previous" ]; then
+              options+=(--notes-start-tag "$previous")
+            fi
+            gh release create "$tag" --verify-tag --title "$tag" --generate-notes "${options[@]}"
+          fi
+
+          {
+            echo "tag=$tag"
+            echo "released=true"
+          } >> "$GITHUB_OUTPUT"

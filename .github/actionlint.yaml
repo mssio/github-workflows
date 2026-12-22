@@ -1,0 +1,6 @@
+paths:
+  .github/workflows/**/*.yml:
+    ignore:
+      # Valid on GitHub, unknown to actionlint 1.7.12. Remove once supported.
+      # Do not remove `queue: max` instead: that would lose releases.
+      - 'unexpected key "queue" for "concurrency" section'
