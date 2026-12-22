@@ -425,7 +425,7 @@ check 'move: ignores pre-releases' moved v1 v1.3.0
 # --- release: structure ------------------------------------------------------
 
 check 'release: trigger' same "$(yaml "$RELEASE" on)" \
-  '{"pull_request_target":{"types":["closed"],"branches":["main"]}}'
+  '{"pull_request":{"types":["closed"],"branches":["main"]}}'
 check 'release: calls the local workflow' same \
   "$(yaml "$RELEASE" jobs tag uses)" '"./.github/workflows/auto-tag.yml"'
 check 'release: tag permissions' same \
