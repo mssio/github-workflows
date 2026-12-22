@@ -29,9 +29,10 @@ case "${1:-} ${2:-}" in
   'release view') grep -qxF -- "$3" "$GH_RELEASES" ;;
   'release create')
     [ "${GH_FAIL:-}" != 1 ] || { echo 'fake gh: create failed' >&2; exit 1; }
-    [ "${*:4}" = "--verify-tag --title $3 --generate-notes" ] ||
+    [[ "${*:4} " == "--verify-tag --title $3 --generate-notes "* ]] ||
       { echo "fake gh: wrong options: $*" >&2; exit 2; }
-    echo "$3" >> "$GH_RELEASES" ;;
+    echo "$3" >> "$GH_RELEASES"
+    echo "${*:8}" > "$GH_RELEASES.options" ;;
   *) echo "fake gh: unexpected: $*" >&2; exit 2 ;;
 esac
 GH
@@ -137,8 +138,8 @@ remote_commit() { # <tag>: the commit it points at on origin
 
 if part bump; then
 
-bump_is() { # <labels-json> <level>
-  export PR_LABELS=$1
+bump_is() { # <labels-json> <level> [<PR author>]
+  export PR_LABELS=$1 PR_AUTHOR=${3:-someone}
   run_step "$AUTO_TAG" auto-tag bump
   same "$status $out" "0 level=$2" || { echo "$log"; return 1; }
 }
@@ -156,6 +157,9 @@ check 'bump: no labels' bump_is '[]' none
 check 'bump: unrelated labels' bump_is '["bug","release:skip"]' none
 check 'bump: odd label text' bump_is '["it'\''s \"odd\" $(touch pwned)","patch"]' patch
 check 'bump: label text is never executed' test ! -e pwned
+check "bump: ignores Dependabot's own major label" bump_is '["dependencies","major"]' none 'dependabot[bot]'
+check 'bump: release: labels work on Dependabot PRs' \
+  bump_is '["major","release:patch"]' patch 'dependabot[bot]'
 
 fi
 
@@ -163,21 +167,32 @@ fi
 
 if part auto-tag; then
 
-release() { # <level>: runs the step for the commit in $sha
-  export BUMP_LEVEL=$1 MERGE_SHA=$sha PR_NUMBER=7 GH_TOKEN=fake
+release() { # <level> [<PR number>]: runs the step for the commit in $sha
+  export BUMP_LEVEL=$1 MERGE_SHA=$sha PR_NUMBER=${2:-7} GH_TOKEN=fake
   run_step "$AUTO_TAG" auto-tag release
 }
 
-released() { # <tag>: the last run succeeded and everything points at $sha
+released() { # <tag> [<commit>]: the last run released it from there, or from $sha
   { same "$status" 0 &&
     same "$(sort <<< "$out" | xargs)" "released=true tag=$1" &&
-    same "$(remote_commit "$1")" "$sha" &&
+    same "$(remote_commit "$1")" "${2:-$sha}" &&
     same "$(grep -cxF -- "$1" "$GH_RELEASES")" 1; } || { echo "$log"; return 1; }
 }
 
 refused() { # the last run failed without reporting or creating a release
   { [ "$status" -ne 0 ] && [ "$status" -ne 127 ] && same "$out" '' &&
     same "$(cat "$GH_RELEASES")" ''; } || { echo "status $status: $log"; return 1; }
+}
+
+nothing_new() { # <tags>: the last run succeeded but released nothing
+  { same "$status $out" '0 released=false' && same "$(cat "$GH_RELEASES")" '' &&
+    same "$(remote_tags)" "$1"; } || { echo "$log"; return 1; }
+}
+
+options_are() { same "$(cat "$GH_RELEASES.options")" "$1"; }
+
+pr_tag() { # <tag> <PR number>: a tag on HEAD as another PR's run would make it
+  git tag -a "$1" -m "Release $1 (PR #$2)" && git push -q origin "refs/tags/$1"
 }
 
 next_is() { # <existing tags> <level> <expected>
@@ -191,6 +206,7 @@ next_is() { # <existing tags> <level> <expected>
 }
 
 check 'release: first patch' next_is '' patch v0.0.1
+check 'release: first release has no notes start' options_are '--latest=true'
 check 'release: first minor' next_is '' minor v0.1.0
 check 'release: first major' next_is '' major v1.0.0
 check 'release: patch' next_is v1.2.3 patch v1.2.4
@@ -202,6 +218,8 @@ check 'release: ignores other tags' \
 check 'release: tag is annotated by the bot' same \
   "$(git for-each-ref --format='%(objecttype) %(taggername) %(contents:subject)' refs/tags/v1.2.4)" \
   'tag github-actions[bot] Release v1.2.4 (PR #7)'
+check 'release: latest, with notes since the last version' \
+  options_are '--latest=true --notes-start-tag v1.2.3'
 
 new_repo
 git tag v1.2.3 && git push -q origin v1.2.3
@@ -233,15 +251,73 @@ release patch
 check 're-run: uses the highest of several tags' released v1.2.4
 check 're-run: adds no tag next to several' same "$(remote_tags)" 'v1.2.3 v1.2.4'
 
+# PR #7 merges first, but the run for PR #8, merged right after it, tags first.
+overtaken_by() { # <tag of PR #8> <level of PR #7>; sets $newer to #8's commit
+  new_repo
+  tag v1.2.3
+  commit
+  sha=$(git rev-parse HEAD)
+  commit
+  newer=$(git rev-parse HEAD)
+  pr_tag "$1" 8
+  release "$2"
+}
+
+overtaken_by v1.2.4 patch
+check 'overtaken: patch is covered by a patch' nothing_new 'v1.2.3 v1.2.4'
+check 'overtaken: says which version has the change' grep -q '::notice::.*v1\.2\.4' <<< "$log"
+overtaken_by v1.3.0 minor
+check 'overtaken: minor is covered by a minor' nothing_new 'v1.2.3 v1.3.0'
+overtaken_by v2.0.0 minor
+check 'overtaken: minor is covered by a major' nothing_new 'v1.2.3 v2.0.0'
+overtaken_by v2.0.0 major
+check 'overtaken: major is covered by a major' nothing_new 'v1.2.3 v2.0.0'
+overtaken_by v1.2.4 minor
+check 'overtaken: minor is not covered by a patch' released v1.3.0 "$newer"
+overtaken_by v1.3.0 major
+check 'overtaken: major is not covered by a minor' released v2.0.0 "$newer"
+check 'overtaken: warns about the version that was too small' \
+  grep -q '::warning::.*v1\.3\.0' <<< "$log"
+check 'overtaken: notes include both PRs' options_are '--latest=true --notes-start-tag v1.2.3'
+release major
+check 'overtaken: re-run reuses its own tag' released v2.0.0 "$newer"
+check 'overtaken: re-run adds no tag' same "$(remote_tags)" 'v1.2.3 v1.3.0 v2.0.0'
+sha=$newer
+release minor 8
+check 'overtaken: the other PR still finds its own tag' released v1.3.0
+
+export GH_FAIL=1
+overtaken_by v1.2.4 major
+unset GH_FAIL
+check 'overtaken: release creation fails: run fails' refused
+release major
+check 'overtaken: release creation fails: re-run finishes it' released v2.0.0 "$newer"
+
+shared_commit() { # <level of PR #7>: PR #8 has v1.2.4 on the same merge commit
+  new_repo
+  tag v1.2.3
+  commit
+  sha=$(git rev-parse HEAD)
+  pr_tag v1.2.4 8
+  release "$1"
+}
+
+shared_commit patch
+check "shared commit: another PR's release is not reported again" nothing_new 'v1.2.3 v1.2.4'
+shared_commit major
+check 'shared commit: a bigger bump is still released' released v2.0.0
+
+# PR #7 tagged v1.2.4 but creating its release failed; v1.2.5 is out since.
 new_repo
-sha=$(git rev-parse HEAD)
+tag v1.2.3
 commit
-tag v1.3.0
+sha=$(git rev-parse HEAD)
+pr_tag v1.2.4 7
+commit
+pr_tag v1.2.5 8
 release patch
-check 'old run: refused when a later version has the change' refused
-check 'old run: names the later version' grep -q '::error::.*v1\.3\.0' <<< "$log"
-check 'old run: names the bump that was missed' grep -q '::error::.*patch' <<< "$log"
-check 'old run: adds no tag' same "$(remote_tags)" v1.3.0
+check 'late release: created for its own tag' released v1.2.4
+check 'late release: does not become the latest' options_are '--latest=false --notes-start-tag v1.2.3'
 
 new_repo
 tag v1.2.3
@@ -267,8 +343,8 @@ check 'release creation fails: re-run adds no tag' same "$(remote_tags)" 'v1.2.3
 
 # The tests above set the scripts' variables themselves. These check that the
 # workflow fills them from the right GitHub data and passes the results on.
-check 'auto-tag: bump gets the label names' same "$(step "$AUTO_TAG" auto-tag bump env)" \
-  '{"PR_LABELS":"${{ toJson(github.event.pull_request.labels.*.name) }}"}'
+check 'auto-tag: bump gets the labels and author' same "$(step "$AUTO_TAG" auto-tag bump env)" \
+  '{"PR_AUTHOR":"${{ github.event.pull_request.user.login }}","PR_LABELS":"${{ toJson(github.event.pull_request.labels.*.name) }}"}'
 check 'auto-tag: release gets the merged PR' same "$(step "$AUTO_TAG" auto-tag release env)" \
   '{"BUMP_LEVEL":"${{ steps.bump.outputs.level }}","GH_TOKEN":"${{ github.token }}","MERGE_SHA":"${{ github.event.pull_request.merge_commit_sha }}","PR_NUMBER":"${{ github.event.pull_request.number }}"}'
 check 'auto-tag: without a label only bump runs' same \

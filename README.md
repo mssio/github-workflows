@@ -15,7 +15,8 @@ a GitHub Release with generated notes.
 | `release:patch` | `v1.2.4` |
 | none of these | no release |
 
-`major`, `minor` and `patch` work too. If a PR has several, the biggest wins. A
+`major`, `minor` and `patch` work too, except on Dependabot PRs: Dependabot adds
+those itself to describe the dependency. If a PR has several, the biggest wins. A
 repo without versions starts from `v0.0.0`. Only tags like `v1.2.3` count, so
 `v1` and `v1.2.3-rc1` are ignored.
 
@@ -78,17 +79,22 @@ Add a job to the same file, under `jobs:`:
 
 | Output | Value |
 |---|---|
-| `released` | `true` if the PR has a release, otherwise `false` |
+| `released` | `true` if this run released a version, otherwise `false` |
 | `tag` | The version, such as `v1.4.0`, or empty |
 
 ### If a run fails
 
 Re-run it. It continues where it stopped and does not create a second version.
 
-If the error says the PR is already included in a later version, that release
-already contains the change. Its number may be too small, though: a breaking
-change could have gone out as `v1.2.4`. If so, put the bigger label on your next
-PR.
+### If two PRs are merged at almost the same time
+
+Each PR is released once, but the later one may go first, and its release then
+contains both changes.
+
+- **Its version is big enough for both:** the other run does nothing.
+- **It is too small**, such as `v1.2.4` when the other PR was `release:major`: the
+  same code is released again as `v2.0.0`, with a warning. `v1.2.4` stays, so tell
+  people to skip it or delete it.
 
 ### Which version to use
 
@@ -106,5 +112,11 @@ shellcheck tests/run.sh
 This repo releases itself in the same way: label the PR before merging it.
 
 If a breaking change goes out under `v1` by mistake, every repo using `@v1` gets
-it. Revert it in a `release:patch` PR first, then release it again as
-`release:major`.
+it. Release it as `release:major`, unless that already happened, then point `v1`
+back at the last good version:
+
+```sh
+git fetch --tags --force
+git tag --force v1 'v1.2.3^{commit}'
+git push --force origin refs/tags/v1
+```

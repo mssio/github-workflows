@@ -94,14 +94,16 @@ for a default checkout.
 |---|---|
 | `v1.2.3-rc1` is picked as latest and breaks the math | Only strict `vX.Y.Z` tags without leading zeros count; this also ignores `v1` |
 | Close merges compute the same tag | One job at a time per repo, with `queue: max`. Without that setting GitHub cancels all but the newest waiting job, silently losing releases |
-| Re-running fails or tags twice | If the merge commit already has a `vX.Y.Z` tag, reuse it; create the release only if missing; still output `released=true`. If it has several, use the highest |
-| Re-running an old failed run gives old code the newest version | If a `vX.Y.Z` tag already exists on a later commit that contains this merge commit, fail, naming that tag and the missed bump: the change is already released, but maybe under too small a number |
+| Re-running fails or tags twice | Reuse the tag made for this PR (its message has the PR number), or one put on the merge commit by hand, but not another PR's; create the release only if missing; still output `released=true`. If it has several, use the highest |
+| A later PR's run can go first (queue order is not merge order), or an old failed run is re-run | If a later version already contains this PR with a big enough bump, succeed with `released=false`. If its bump was too small, release the bigger one from that newer commit and warn. Never tag the older commit |
+| A late release takes over "Latest" | Mark a release as latest only if it is the highest version; take its notes from the last version without this PR |
+| Dependabot labels its own PRs `major`, `minor` or `patch` | On its PRs only `release:` labels count |
 | Fork PRs cannot tag | `pull_request_target` in the calling file |
 | A failed command inside a pipe goes unnoticed | `set -euo pipefail` |
 
 If someone pushes the computed tag by hand mid-run, the job fails visibly. A
-re-run then follows the table: it reuses the tag if it is on this merge commit,
-fails if it is on a later one, and otherwise picks the next number.
+re-run then follows the table, or picks the next number if the tag is on an
+unrelated commit.
 
 ## This repo's own releases (builder's proposal)
 
@@ -129,7 +131,8 @@ The first release is `v1.0.0`, from a PR labeled `release:major`.
   - each bump level, no label, mixed labels, first release
   - pre-release tags present, `v1` present, `v1.10.0` vs `v1.9.0`
   - re-run after the tag, re-run after the release, several tags on one commit
-  - a later commit already released: fails, creates nothing
+  - a later PR released first: covered, or too small a bump; shared merge commits
+  - a late release does not become the latest; Dependabot's own labels
   - major tag: re-running an old release does not move it back; `v2.0.0` leaves
     `v1` alone
 - The script tests cannot see job conditions or checkout settings, so they also
