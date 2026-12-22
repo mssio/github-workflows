@@ -19,6 +19,9 @@ a GitHub Release with generated notes.
 repo without versions starts from `v0.0.0`. Only tags like `v1.2.3` count, so
 `v1` and `v1.2.3-rc1` are ignored.
 
+Add the label before merging. Adding it afterwards does nothing, and neither does
+re-running; put the label on the next PR instead.
+
 ### Set up a repo
 
 1. Create the labels:
@@ -29,7 +32,8 @@ repo without versions starts from `v0.0.0`. Only tags like `v1.2.3` count, so
    gh label create release:patch -c 0E8A16 -d "Bump patch version on merge"
    ```
 
-2. Add `.github/workflows/release.yml`:
+2. Add `.github/workflows/release.yml`. If your default branch is not `main`,
+   change that line, or nothing will run:
 
    ```yaml
    name: Release
@@ -80,12 +84,15 @@ Add a job to the same file, under `jobs:`:
 ### If a run fails
 
 Re-run it. It continues where it stopped and does not create a second version.
-If the error says the PR is already included in a later version, there is nothing
-to do: that release contains the change.
+
+If the error says the PR is already included in a later version, that release
+already contains the change. Its number may be too small, though: a breaking
+change could have gone out as `v1.2.4`. If so, put the bigger label on your next
+PR.
 
 ### Which version to use
 
-- `@v1` gets fixes automatically and never gets breaking changes.
+- `@v1` gets fixes automatically. Breaking changes go to `@v2`.
 - `@v1.0.0` never changes.
 
 ## Working on this repo
@@ -97,3 +104,7 @@ shellcheck tests/run.sh
 ```
 
 This repo releases itself in the same way: label the PR before merging it.
+
+If a breaking change goes out under `v1` by mistake, every repo using `@v1` gets
+it. Revert it in a `release:patch` PR first, then release it again as
+`release:major`.

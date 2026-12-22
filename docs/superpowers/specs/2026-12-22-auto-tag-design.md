@@ -95,7 +95,7 @@ for a default checkout.
 | `v1.2.3-rc1` is picked as latest and breaks the math | Only strict `vX.Y.Z` tags without leading zeros count; this also ignores `v1` |
 | Close merges compute the same tag | One job at a time per repo, with `queue: max`. Without that setting GitHub cancels all but the newest waiting job, silently losing releases |
 | Re-running fails or tags twice | If the merge commit already has a `vX.Y.Z` tag, reuse it; create the release only if missing; still output `released=true`. If it has several, use the highest |
-| Re-running an old failed run gives old code the newest version | If a `vX.Y.Z` tag already exists on a later commit that contains this merge commit, fail and name that tag: the change is already released |
+| Re-running an old failed run gives old code the newest version | If a `vX.Y.Z` tag already exists on a later commit that contains this merge commit, fail, naming that tag and the missed bump: the change is already released, but maybe under too small a number |
 | Fork PRs cannot tag | `pull_request_target` in the calling file |
 | A failed command inside a pipe goes unnoticed | `set -euo pipefail` |
 
@@ -133,8 +133,8 @@ The first release is `v1.0.0`, from a PR labeled `release:major`.
   - major tag: re-running an old release does not move it back; `v2.0.0` leaves
     `v1` alone
 - The script tests cannot see job conditions or checkout settings, so they also
-  assert that `auto-tag.yml` has the `merged == true` check, the `'false'`
-  default, and a checkout without `ref`. The throwaway repo covered a PR closed
+  assert the `merged == true` check, the `'false'` default, a checkout without
+  `ref`, the steps' `env` and `if`, and the outputs. The throwaway repo covered a PR closed
   without merging.
 - `actionlint` and `shellcheck`, run through Docker locally and in CI on PRs.
   `actionlint` v1.7.12 does not know `queue`, so ignore only that message, with a

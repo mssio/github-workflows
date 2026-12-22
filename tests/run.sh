@@ -5,6 +5,10 @@
 # Usage: bash tests/run.sh [bump|auto-tag|release]...
 # With no names it runs every part. Parts are independent, so they can run at
 # the same time in separate processes.
+
+# `${{ }}` and `$(...)` in single quotes are text to compare, not shell.
+# shellcheck disable=SC2016
+
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -25,6 +29,8 @@ case "${1:-} ${2:-}" in
   'release view') grep -qxF -- "$3" "$GH_RELEASES" ;;
   'release create')
     [ "${GH_FAIL:-}" != 1 ] || { echo 'fake gh: create failed' >&2; exit 1; }
+    [ "${*:4}" = "--verify-tag --title $3 --generate-notes" ] ||
+      { echo "fake gh: wrong options: $*" >&2; exit 2; }
     echo "$3" >> "$GH_RELEASES" ;;
   *) echo "fake gh: unexpected: $*" >&2; exit 2 ;;
 esac
@@ -77,6 +83,16 @@ yaml() { # <workflow> <key...>: prints the value as JSON, `on` works as a key
 checkout_with() { # <workflow> <job>: prints each checkout step as JSON
   yaml "$1" jobs "$2" steps |
     jq -c '.[] | select(.uses // "" | startswith("actions/checkout@")) | [.uses, .with]'
+}
+
+step() { # <workflow> <job> <step-id> <key>: prints part of a step as JSON
+  yaml "$1" jobs "$2" steps |
+    jq -cS --arg id "$3" --arg key "$4" '.[] | select(.id == $id) | .[$key]'
+}
+
+all_strict() { # <workflow>: every script stops at the first error
+  same "$(yaml "$1" jobs | jq -c '
+    [.[].steps[]? | select(.run) | .run | startswith("set -euo pipefail\n")] | unique')" '[true]'
 }
 
 new_repo() {
@@ -138,7 +154,6 @@ check 'bump: ignores case and spaces' bump_is '[" Release:Minor "]' minor
 check 'bump: highest label wins' bump_is '["patch","release:major","minor"]' major
 check 'bump: no labels' bump_is '[]' none
 check 'bump: unrelated labels' bump_is '["bug","release:skip"]' none
-# shellcheck disable=SC2016 # the $(...) must reach the script unexpanded
 check 'bump: odd label text' bump_is '["it'\''s \"odd\" $(touch pwned)","patch"]' patch
 check 'bump: label text is never executed' test ! -e pwned
 
@@ -205,6 +220,13 @@ check 're-run: keeps an existing release' released v1.2.3
 check 're-run: adds no tag' same "$(remote_tags)" v1.2.3
 
 new_repo
+git tag v1.2.3 && git push -q origin v1.2.3
+sha=$(git rev-parse HEAD)
+release patch
+check 're-run: reuses a lightweight tag' released v1.2.3
+check 're-run: adds no tag next to a lightweight one' same "$(remote_tags)" v1.2.3
+
+new_repo
 tag v1.2.3 v1.2.4
 sha=$(git rev-parse HEAD)
 release patch
@@ -218,6 +240,7 @@ tag v1.3.0
 release patch
 check 'old run: refused when a later version has the change' refused
 check 'old run: names the later version' grep -q '::error::.*v1\.3\.0' <<< "$log"
+check 'old run: names the bump that was missed' grep -q '::error::.*patch' <<< "$log"
 check 'old run: adds no tag' same "$(remote_tags)" v1.3.0
 
 new_repo
@@ -242,6 +265,22 @@ check 'release creation fails: re-run adds no tag' same "$(remote_tags)" 'v1.2.3
 
 # --- auto-tag: structure -----------------------------------------------------
 
+# The tests above set the scripts' variables themselves. These check that the
+# workflow fills them from the right GitHub data and passes the results on.
+check 'auto-tag: bump gets the label names' same "$(step "$AUTO_TAG" auto-tag bump env)" \
+  '{"PR_LABELS":"${{ toJson(github.event.pull_request.labels.*.name) }}"}'
+check 'auto-tag: release gets the merged PR' same "$(step "$AUTO_TAG" auto-tag release env)" \
+  '{"BUMP_LEVEL":"${{ steps.bump.outputs.level }}","GH_TOKEN":"${{ github.token }}","MERGE_SHA":"${{ github.event.pull_request.merge_commit_sha }}","PR_NUMBER":"${{ github.event.pull_request.number }}"}'
+check 'auto-tag: without a label only bump runs' same \
+  "$(yaml "$AUTO_TAG" jobs auto-tag steps | jq -c 'map(.if)')" \
+  "[null,\"steps.bump.outputs.level != 'none'\",\"steps.bump.outputs.level != 'none'\"]"
+check 'auto-tag: job outputs' same "$(yaml "$AUTO_TAG" jobs auto-tag outputs)" \
+  '{"released":"${{ steps.release.outputs.released }}","tag":"${{ steps.release.outputs.tag }}"}'
+check 'auto-tag: workflow outputs' same \
+  "$(yaml "$AUTO_TAG" on workflow_call outputs | jq -c 'map_values(.value)')" \
+  "{\"released\":\"\${{ jobs.auto-tag.outputs.released || 'false' }}\",\"tag\":\"\${{ jobs.auto-tag.outputs.tag }}\"}"
+check 'auto-tag: scripts stop at the first error' all_strict "$AUTO_TAG"
+
 check 'auto-tag: takes no inputs or secrets' same \
   "$(yaml "$AUTO_TAG" on workflow_call | jq -c keys 2>&1)" '["outputs"]'
 check 'auto-tag: only runs for merged PRs' same \
@@ -250,8 +289,6 @@ check 'auto-tag: one at a time, none dropped' same \
   "$(yaml "$AUTO_TAG" jobs auto-tag concurrency)" '{"group":"auto-tag-release","queue":"max"}'
 check 'auto-tag: permissions' same \
   "$(yaml "$AUTO_TAG" jobs auto-tag permissions)" '{"contents":"write"}'
-check 'auto-tag: released is never empty' grep -q "|| 'false' }}\"$" \
-  <<< "$(yaml "$AUTO_TAG" on workflow_call outputs released value)"
 check 'auto-tag: checkout has full history and no ref' same \
   "$(checkout_with "$AUTO_TAG" auto-tag)" '["actions/checkout@v7",{"fetch-depth":0}]'
 
@@ -319,6 +356,10 @@ check 'release: tag permissions' same \
   "$(yaml "$RELEASE" jobs tag permissions)" '{"contents":"write"}'
 check 'release: moves only after a release' same \
   "$(yaml "$RELEASE" jobs move-major if)" "\"needs.tag.outputs.released == 'true'\""
+check 'release: move gets the released tag' same "$(step "$RELEASE" move-major move env)" \
+  '{"TAG":"${{ needs.tag.outputs.tag }}"}'
+check 'release: move waits for the tag' same "$(yaml "$RELEASE" jobs move-major needs)" '"tag"'
+check 'release: scripts stop at the first error' all_strict "$RELEASE"
 check 'release: move permissions' same \
   "$(yaml "$RELEASE" jobs move-major permissions)" '{"contents":"write"}'
 check 'release: one move at a time' same \
