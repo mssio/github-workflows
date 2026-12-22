@@ -154,15 +154,15 @@ release() { # <level>: runs the step for the commit in $sha
 }
 
 released() { # <tag>: the last run succeeded and everything points at $sha
-  same "$status" 0 &&
+  { same "$status" 0 &&
     same "$(sort <<< "$out" | xargs)" "released=true tag=$1" &&
     same "$(remote_commit "$1")" "$sha" &&
-    same "$(grep -cxF -- "$1" "$GH_RELEASES")" 1 || { echo "$log"; return 1; }
+    same "$(grep -cxF -- "$1" "$GH_RELEASES")" 1; } || { echo "$log"; return 1; }
 }
 
 refused() { # the last run failed without reporting or creating a release
-  [ "$status" -ne 0 ] && [ "$status" -ne 127 ] && same "$out" '' &&
-    same "$(cat "$GH_RELEASES")" '' || { echo "status $status: $log"; return 1; }
+  { [ "$status" -ne 0 ] && [ "$status" -ne 127 ] && same "$out" '' &&
+    same "$(cat "$GH_RELEASES")" ''; } || { echo "status $status: $log"; return 1; }
 }
 
 next_is() { # <existing tags> <level> <expected>
@@ -277,7 +277,7 @@ move() { # <released tag>
 }
 
 moved() { # <major tag> <version>: the run succeeded and both are one commit
-  same "$status" 0 && same "$(remote_commit "$1")" "$(remote_commit "$2")" ||
+  { same "$status" 0 && same "$(remote_commit "$1")" "$(remote_commit "$2")"; } ||
     { echo "$log"; return 1; }
 }
 
