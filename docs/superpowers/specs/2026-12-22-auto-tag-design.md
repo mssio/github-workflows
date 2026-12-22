@@ -118,10 +118,12 @@ The first release is `v1.0.0`, from a PR labeled `release:major`.
 
 ## Testing
 
-- **First, before building:** in a throwaway private repo, confirm that
-  `GITHUB_TOKEN` can tag, release and move a tag on a commit that changes
-  `.github/workflows`, and that `queue: max` works in a called workflow. GitHub's
-  docs do not settle the first point. If it is refused, revisit the token decision.
+- **Already confirmed** in a throwaway private repo (2026-12-22): the built-in
+  `GITHUB_TOKEN` can tag, release and move `v1` on commits that change
+  `.github/workflows`, with the repo's default token permission set to read-only;
+  three PRs merged within seconds were all released, in order, with `queue: max`
+  in the called workflow; a PR closed without merging released nothing and
+  returned `released=false`.
 - A test script extracts the shell from `auto-tag.yml` and `release.yml` and runs
   it against throwaway git repos with a fake `gh`:
   - each bump level, no label, mixed labels, first release
@@ -132,7 +134,7 @@ The first release is `v1.0.0`, from a PR labeled `release:major`.
     `v1` alone
 - The script tests cannot see job conditions or checkout settings, so they also
   assert that `auto-tag.yml` has the `merged == true` check, the `'false'`
-  default, and a checkout without `ref`. The throwaway repo covers a PR closed
+  default, and a checkout without `ref`. The throwaway repo covered a PR closed
   without merging.
 - `actionlint` and `shellcheck`, run through Docker locally and in CI on PRs.
   `actionlint` v1.7.12 does not know `queue`, so ignore only that message, with a
