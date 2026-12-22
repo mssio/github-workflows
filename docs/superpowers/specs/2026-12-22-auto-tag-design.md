@@ -30,13 +30,17 @@ after a release differs per repo, so the calling repo decides that.
 |---|---|
 | A. Return the tag as an output | No secrets; the follow-up job lives in the calling file |
 | B. Accept a stronger token | Existing `on: push: tags` / `on: release` workflows run; needs a secret per repo |
-| **Both (picked by the owner)** | A by default, B optional; costs one optional secret |
+| Both | A by default, B optional |
+
+**Picked by the owner: A only.** Both was chosen first, then the token was dropped
+to keep things simple. An optional `token` secret can be added later without
+breaking callers. Until then, tags made here do not start `on: push: tags` or
+`on: release` workflows; the README says so.
 
 ## Interface
 
-- Trigger: `workflow_call`. No inputs.
-- Optional secret `token`; falls back to the calling repo's `GITHUB_TOKEN`. It is
-  used for both the tag push (through checkout) and the release.
+- Trigger: `workflow_call`. No inputs, no secrets. It uses the calling repo's
+  `GITHUB_TOKEN`.
 - Outputs: `released` (always `true` or `false`) and `tag` (`v1.4.0`, or empty).
   A skipped job sets no outputs, so `released` is mapped with `|| 'false'`.
 - The `merged == true` check is inside `auto-tag.yml`, as the job's `if`. Callers
@@ -55,10 +59,8 @@ jobs:
     permissions:
       contents: write
     uses: mssio/github-workflows/.github/workflows/auto-tag.yml@v1
-    # secrets:
-    #   token: ${{ secrets.RELEASE_TOKEN }}
 
-  # Optional follow-up (approach A)
+  # Optional follow-up
   publish:
     needs: tag
     if: needs.tag.outputs.released == 'true'
@@ -104,7 +106,7 @@ fails if it is on a later one, and otherwise picks the next number.
 ## This repo's own releases (builder's proposal)
 
 `release.yml` calls the local `auto-tag.yml`, then moves the major tag so callers
-get fixes. It also serves as the live example of approach A.
+get fixes. It also serves as the live example of a follow-up job.
 
 - The major tag comes from the released version: `v1.3.0` moves `v1`, `v2.0.0`
   moves `v2` and leaves `v1` alone. Breaking changes are therefore opt-in.
@@ -119,9 +121,7 @@ The first release is `v1.0.0`, from a PR labeled `release:major`.
 - **First, before building:** in a throwaway private repo, confirm that
   `GITHUB_TOKEN` can tag, release and move a tag on a commit that changes
   `.github/workflows`, and that `queue: max` works in a called workflow. GitHub's
-  docs do not settle the first point. If it is refused, such PRs need the optional
-  `token` with workflow permission; the README says so and this repo uses one.
-  Creating the repo needs the owner's OK.
+  docs do not settle the first point. If it is refused, revisit the token decision.
 - A test script extracts the shell from `auto-tag.yml` and `release.yml` and runs
   it against throwaway git repos with a fake `gh`:
   - each bump level, no label, mixed labels, first release
