@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 # Runs the shell inside the workflow files against throwaway git repos, with a
-# fake `gh`. Needs bash, git, jq and ruby. Usage: bash tests/run.sh
+# fake `gh`. Needs bash, git, jq and ruby.
+#
+# Usage: bash tests/run.sh [bump|auto-tag|release]...
+# With no names it runs every part. Parts are independent, so they can run at
+# the same time in separate processes.
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 AUTO_TAG=$ROOT/.github/workflows/auto-tag.yml
+RELEASE=$ROOT/.github/workflows/release.yml
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 passed=0 failed=0 repos=0
@@ -28,6 +33,15 @@ chmod +x "$TMP/bin/gh"
 export PATH="$TMP/bin:$PATH"
 
 # --- helpers -----------------------------------------------------------------
+
+parts=" ${*:-bump auto-tag release} "
+for part in $parts; do
+  case $part in
+    bump | auto-tag | release) ;;
+    *) echo "unknown part: $part" >&2; exit 2 ;;
+  esac
+done
+part() { [[ $parts == *" $1 "* ]]; }
 
 check() { # <name> <command...>
   local name=$1
@@ -105,6 +119,8 @@ remote_commit() { # <tag>: the commit it points at on origin
 
 # --- auto-tag: bump ----------------------------------------------------------
 
+if part bump; then
+
 bump_is() { # <labels-json> <level>
   export PR_LABELS=$1
   run_step "$AUTO_TAG" auto-tag bump
@@ -126,7 +142,11 @@ check 'bump: unrelated labels' bump_is '["bug","release:skip"]' none
 check 'bump: odd label text' bump_is '["it'\''s \"odd\" $(touch pwned)","patch"]' patch
 check 'bump: label text is never executed' test ! -e pwned
 
+fi
+
 # --- auto-tag: release -------------------------------------------------------
+
+if part auto-tag; then
 
 release() { # <level>: runs the step for the commit in $sha
   export BUMP_LEVEL=$1 MERGE_SHA=$sha PR_NUMBER=7 GH_TOKEN=fake
@@ -234,6 +254,79 @@ check 'auto-tag: released is never empty' grep -q "|| 'false' }}\"$" \
   <<< "$(yaml "$AUTO_TAG" on workflow_call outputs released value)"
 check 'auto-tag: checkout has full history and no ref' same \
   "$(checkout_with "$AUTO_TAG" auto-tag)" '["actions/checkout@v7",{"fetch-depth":0}]'
+
+fi
+
+# --- release: move the major tag ---------------------------------------------
+
+if part release; then
+
+versions_repo() { # <version...>: one new commit per version
+  local v
+  new_repo
+  for v in "$@"; do commit && tag "$v"; done
+}
+
+major_at() { # <version>: `v1` starts there on origin
+  git tag v1 "$1^{commit}" && git push -q origin refs/tags/v1
+}
+
+move() { # <released tag>
+  export TAG=$1
+  run_step "$RELEASE" move-major move
+}
+
+moved() { # <major tag> <version>: the run succeeded and both are one commit
+  same "$status" 0 && same "$(remote_commit "$1")" "$(remote_commit "$2")" ||
+    { echo "$log"; return 1; }
+}
+
+versions_repo v1.0.0
+move v1.0.0
+check 'move: creates the major tag' moved v1 v1.0.0
+
+versions_repo v1.2.0 v1.3.0
+major_at v1.2.0
+move v1.3.0
+check 'move: follows a new release' moved v1 v1.3.0
+
+versions_repo v1.2.0 v1.3.0
+major_at v1.3.0
+move v1.2.0
+check 'move: re-running an old release does not go back' moved v1 v1.3.0
+
+versions_repo v1.9.0 v2.0.0
+major_at v1.9.0
+move v2.0.0
+check 'move: a new major gets its own tag' moved v2 v2.0.0
+check 'move: a new major leaves the old one alone' moved v1 v1.9.0
+
+versions_repo v1.0.0 v10.0.0
+move v1.0.0
+check 'move: v1 is not confused with v10' moved v1 v1.0.0
+
+versions_repo v1.3.0 v1.4.0-rc1
+move v1.3.0
+check 'move: ignores pre-releases' moved v1 v1.3.0
+
+# --- release: structure ------------------------------------------------------
+
+check 'release: trigger' same "$(yaml "$RELEASE" on)" \
+  '{"pull_request_target":{"types":["closed"],"branches":["main"]}}'
+check 'release: calls the local workflow' same \
+  "$(yaml "$RELEASE" jobs tag uses)" '"./.github/workflows/auto-tag.yml"'
+check 'release: tag permissions' same \
+  "$(yaml "$RELEASE" jobs tag permissions)" '{"contents":"write"}'
+check 'release: moves only after a release' same \
+  "$(yaml "$RELEASE" jobs move-major if)" "\"needs.tag.outputs.released == 'true'\""
+check 'release: move permissions' same \
+  "$(yaml "$RELEASE" jobs move-major permissions)" '{"contents":"write"}'
+check 'release: one move at a time' same \
+  "$(yaml "$RELEASE" jobs move-major concurrency)" '{"group":"move-major-tag","queue":"max"}'
+check 'release: checkout has full history and no ref' same \
+  "$(checkout_with "$RELEASE" move-major)" '["actions/checkout@v7",{"fetch-depth":0}]'
+
+fi
 
 # -----------------------------------------------------------------------------
 

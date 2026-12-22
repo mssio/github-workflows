@@ -1,0 +1,47 @@
+# Releases this repo with its own workflow, then points the major tag (v1) at
+# the newest release so that repos using @v1 get it.
+name: Release
+
+on:
+  pull_request_target:
+    types: [closed]
+    branches: [main]
+
+jobs:
+  tag:
+    permissions:
+      contents: write
+    uses: ./.github/workflows/auto-tag.yml
+
+  move-major:
+    needs: tag
+    if: needs.tag.outputs.released == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: move-major-tag
+      queue: max
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Move the major tag
+        id: move
+        env:
+          TAG: ${{ needs.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          major=${TAG%%.*}
+
+          # Use the highest version, not TAG: re-running an old release must
+          # not move the major tag back.
+          newest=$(git tag --list --sort=-v:refname "$major.*" |
+            { grep -E '^v(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$' || true; } |
+            sed -n 1p)
+
+          echo "$major -> $newest"
+          git tag --force "$major" "$newest^{commit}"
+          git push --force origin "refs/tags/$major"
