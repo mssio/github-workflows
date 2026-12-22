@@ -40,7 +40,7 @@ re-running; put the label on the next PR instead.
    name: Release
 
    on:
-     pull_request_target:
+     pull_request:
        types: [closed]
        branches: [main]
 
@@ -51,8 +51,14 @@ re-running; put the label on the next PR instead.
        uses: mssio/github-workflows/.github/workflows/auto-tag.yml@v1
    ```
 
-No secrets are needed. Keep `pull_request_target`: with `pull_request`, merged
-PRs from forks cannot create tags.
+No secrets are needed.
+
+**PRs from forks:** GitHub gives them a read-only token, so their run fails after
+the merge and makes no release. The change goes out with your next labeled PR; use
+the bigger of the two labels there. If a repo gets many of these, use
+`pull_request_target` instead of `pull_request`. It also works with this workflow,
+but GitHub blocks it in public repos until you
+[allow it](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target).
 
 ### Do something after a release
 
@@ -72,8 +78,8 @@ Add a job to the same file, under `jobs:`:
       - run: echo "Build and publish ${{ needs.tag.outputs.tag }} here"
 ```
 
-- **Keep the `ref` line.** Without it, checkout gets the newest commit on the
-  default branch, which may already include a later PR.
+- **Keep the `ref` line.** Without it, the job may build a different commit from
+  the one that was tagged.
 - **Use a job like this, not a separate workflow.** GitHub does not start
   `on: push: tags` or `on: release` workflows for tags made here.
 

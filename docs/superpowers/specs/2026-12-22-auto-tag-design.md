@@ -50,7 +50,7 @@ Calling file:
 
 ```yaml
 on:
-  pull_request_target:
+  pull_request:
     types: [closed]
     branches: [main]
 
@@ -74,14 +74,15 @@ jobs:
       - run: echo "build ${{ needs.tag.outputs.tag }}"
 ```
 
-A follow-up job must check out the tag, as above. A plain checkout gets the
-newest commit on the default branch, which may include a later PR. The README
-says this next to the example.
+A follow-up job must check out the tag, as above. A plain checkout may get a
+different commit from the tagged one. The README says this next to the example.
 
-`pull_request_target` instead of `pull_request`: with `pull_request`, merged
-fork PRs get a read-only token and no secrets, so tagging would fail. It is safe
-here because the job runs only after a merge and `auto-tag.yml` never runs code
-from the repo.
+The trigger is `pull_request` (owner's choice, 2026-12-22). `pull_request_target`
+was used first so that merged fork PRs could be released too, but GitHub blocks it
+in public repos by default, and it stopped the first release. With `pull_request`,
+a merged fork PR has a read-only token: its run fails, and the change goes out with
+the next labeled PR. `auto-tag.yml` works with either trigger, so a repo that needs
+fork PRs can allow `pull_request_target` for itself.
 
 Checkout inside `auto-tag.yml` sets no `ref` and fetches full history; the merge
 commit is passed only to `git tag`. `actions/checkout` v7 refuses fork PRs under
@@ -98,7 +99,6 @@ for a default checkout.
 | A later PR's run can go first (queue order is not merge order), or an old failed run is re-run | If a later version already contains this PR with a big enough bump, succeed with `released=false`. If its bump was too small, release the bigger one from that newer commit and warn. Never tag the older commit |
 | A late release takes over "Latest" | Mark a release as latest only if it is the highest version; take its notes from the last version without this PR |
 | Dependabot labels its own PRs `major`, `minor` or `patch` | On its PRs only `release:` labels count |
-| Fork PRs cannot tag | `pull_request_target` in the calling file |
 | A failed command inside a pipe goes unnoticed | `set -euo pipefail` |
 
 If someone pushes the computed tag by hand mid-run, the job fails visibly. A
@@ -143,6 +143,8 @@ The first release is `v1.0.0`, from a PR labeled `release:major`.
   `actionlint` v1.7.12 does not know `queue`, so ignore only that message, with a
   note to remove it once supported. Do not drop `queue: max` to satisfy it.
 - End to end: merging this work releases `v1.0.0` and creates `v1` here.
+- The throwaway repo was private, so it missed that GitHub blocks
+  `pull_request_target` in public repos. Try trigger changes in a public repo.
 - Not tested live: a merged fork PR, which needs a second account.
 
 ## Left to the builder
