@@ -1,0 +1,47 @@
+# A static website. Its only setting is API_URL, which is not a secret.
+# The image must read it at startup: docs/website-settings.md
+# How to fill this in: docs/kubernetes.md
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: my-app
+  labels:
+    app: my-app
+spec:
+  replicas: 2  # per environment
+  selector:
+    matchLabels:
+      app: my-app
+  template:
+    metadata:
+      labels:
+        app: my-app
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: my-app
+          image: registry.example.com/my-app:1.0.0  # per environment
+          env:
+            - name: API_URL
+              value: "https://api.example.com"  # per environment
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi

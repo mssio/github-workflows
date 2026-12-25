@@ -1,0 +1,69 @@
+# A program that runs on a schedule, with settings from Vault.
+# How to fill this in: docs/kubernetes.md
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: my-app
+  labels:
+    app: my-app
+spec:
+  schedule: "0 2 * * *"  # every day at 02:00
+  timeZone: "Etc/UTC"
+  concurrencyPolicy: Forbid  # skips a run while the last one is still going
+  jobTemplate:
+    spec:
+      backoffLimit: 2  # tries again at most twice
+      template:
+        metadata:
+          labels:
+            app: my-app
+          annotations:
+            vault.hashicorp.com/agent-inject: "true"
+            vault.hashicorp.com/agent-init-first: "true"
+            # Fetch the secrets before the job and add no sidecar, which would keep
+            # the job from finishing.
+            vault.hashicorp.com/agent-pre-populate-only: "true"
+            vault.hashicorp.com/role: "my-app-role"  # per environment
+            # Log in to Vault with the short-lived token from the volume below.
+            vault.hashicorp.com/agent-service-account-token-volume-name: "vault-token"
+            # Writes /vault/secrets/config.txt.
+            vault.hashicorp.com/agent-inject-secret-config.txt: "secret/data/my-app/config"  # per environment
+            # The path in the first line and DATABASE_HOST differ per environment.
+            vault.hashicorp.com/agent-inject-template-config.txt: |
+              {{- with secret "secret/data/my-app/config" -}}
+              DATABASE_HOST=db.example.internal
+              DATABASE_USERNAME=my-app
+              DATABASE_PASSWORD={{ .Data.data.database_password }}
+              DATABASE_NAME=my_app
+              {{- end -}}
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          serviceAccountName: my-app
+          volumes:
+            # A token that only Vault accepts.
+            - name: vault-token
+              projected:
+                sources:
+                  - serviceAccountToken:
+                      path: token
+                      audience: vault
+                      expirationSeconds: 3600
+          containers:
+            - name: my-app
+              image: registry.example.com/my-app:1.0.0  # per environment
+              args: ["--config", "/vault/secrets/config.txt"]
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  cpu: 500m
+                  memory: 256Mi
