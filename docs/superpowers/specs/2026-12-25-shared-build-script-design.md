@@ -21,13 +21,15 @@ explain how to run the resulting image on Kubernetes.
 
 - A fix released here is used by every project on its next run.
 - Production runs exactly the image that was tested on staging.
-- A version number always means the same image.
+- An image tag always means the same image.
 - Someone can write a correct `deployment.yaml` from the docs and templates.
 
 ## Non-goals
 
 - Deploying. The script stops once the image is in the registry.
-- Building images in GitHub Actions, or images for unmerged PRs.
+- Building images in GitHub Actions.
+- A separate staging environment per feature. Staging shows one build at a time.
+- Gitflow's `release/*` branches. `develop` merges straight into `main`.
 - Managing secrets. Kubernetes and Vault do that, outside the image.
 - Service, Ingress, Helm or Kustomize files.
 - Changing the projects themselves (see Rollout).
@@ -36,7 +38,7 @@ explain how to run the resulting image on Kubernetes.
 
 - Production gets an image that differs from the tested one without anyone
   being told.
-- A pushed version gets overwritten.
+- A pushed image gets overwritten.
 - A private detail lands in this repo.
 
 ## Approaches
@@ -50,15 +52,23 @@ explain how to run the resulting image on Kubernetes.
 **Picked by the owner: A.** It is the only one where a fix reaches every project
 without touching each one.
 
+For branches, the owner chose gitflow over a single `main` branch:
+
+| Way | Trade-off |
+|---|---|
+| One `main` branch | Fewer steps; versions exist before the client approves, and a slow approval blocks other work |
+| Gitflow with staging tags | `main` holds only approved releases and features can be reviewed before they join `develop`; one more PR per release, and hotfixes must be merged back |
+
 ## Decided with the owner
 
 - The same image runs in every environment.
 - `local` images are loaded into local Docker and never pushed.
 - Production gets a copy of the staging image. A fresh production build is
-  offered only if that version was never pushed to staging.
-- One `main` branch. Merging a labeled PR creates the version; staging is built
-  after that, the client reviews it, then it goes to production.
-- Never overwrite a version. Compare digests after copying.
+  offered only if that code was never pushed to staging.
+- Gitflow. Staging images come from `develop`, `feature/*` or `hotfix/*` and get
+  a `staging-<commit>` tag. Only `main` gets version numbers, and only versions go
+  to production.
+- Never overwrite an image. Compare digests after copying.
 - Refuse to push from uncommitted changes or the wrong commit.
 - The repo keeps its name.
 
@@ -120,6 +130,12 @@ prompt style of today's script: show the saved value, Enter accepts it.
 Environment (local / staging / production): staging
 Registry: registry.example.com. Correct? [Y/n]
 Image name: my-app. Correct? [Y/n]
+Building develop at 0123456789ab as staging-0123456789ab
+```
+
+Production asks for a version instead:
+
+```
 Latest version: v1.5.0. Use it? [Y/n]
 ```
 
@@ -143,69 +159,93 @@ Asks for the image name only. Builds whatever is in the working folder, changes
 included, as `<name>:local` with `--load`. It uses `linux/amd64` like the pushed
 images, because some Dockerfiles compile for amd64 only.
 
-### Choosing a version (staging and production)
-
-After fetching tags, the default is the version tag on the current commit, or
-otherwise the highest `vX.Y.Z` tag. The first rule matters for urgent fixes, where
-the right version is lower than the latest. A typed version may omit the `v`. The
-image tag never has it.
-
 ### Staging
 
-1. Stop if the version has no git tag, the current commit is not that tag, or there
-   are uncommitted or untracked files. Say how to fix it, such as
-   `git switch --detach v1.5.0`. Ignored files are not checked.
-2. Stop if the version is already in the staging registry.
+Works from any branch and asks for no version. The tag is `staging-` plus the first
+12 characters of the commit.
+
+1. Stop if there are uncommitted or untracked files, or if the commit is not on
+   GitHub yet, since nobody else could find the code. Ignored files are not checked.
+2. If that tag is already in the staging registry, print its digest and succeed
+   without building.
 3. Build for `linux/amd64`, push, and print the image name and digest.
 
 ### Production
 
 1. If staging has no saved settings, ask for them. An empty registry means the
    project has no staging.
-2. Look the version up in both registries:
+2. Fetch branches and tags, then choose the version. The default is the highest
+   `vX.Y.Z` tag. A typed version may omit the `v`; the image tag never has it. Stop
+   if the version has no git tag.
+3. Find the tested image. Merging into `main` creates a new commit, so the version
+   and the staging image have different commits. The script lists every commit whose
+   files are identical to the version's (same git tree) and looks for their
+   `staging-<commit>` images. If there are several, it uses the newest commit.
+4. Look the version up in the production registry:
 
-| On staging | In production | Result |
+| Tested image found | In production | Result |
 |---|---|---|
 | yes | no | Copy it |
-| yes | same digest | Say it is already there; succeed |
-| yes | different digest | Stop with an error |
+| yes | same digest as any tested image | Say it is already there; succeed |
+| yes | another digest | Stop: never overwrite |
 | no | yes | Stop: never overwrite |
-| no | no | Say so and offer a fresh build, default No, with the staging checks |
+| no | no | Say this code was never on staging, and how to put it there; offer a fresh build, default No |
 
-3. Copy by digest, so the tested image is copied even if the staging tag moves:
+5. Copy by digest, so the tested image is copied even if the staging tag moves:
    `docker buildx imagetools create --prefer-index=false -t <production>:<version> <staging>@<digest>`.
-4. Read the digest back from production. If it differs, fail and say not to deploy
+6. Read the digest back from production. If it differs, fail and say not to deploy
    that version.
 
-Copying uses no local code, so it does not check the working folder.
+A fresh build requires the current commit to be the version tag, with no uncommitted
+or untracked files. Copying uses no local code, so it does not check the working
+folder.
+
+If a hotfix was not merged back into `develop`, the release in `main` has files that
+`develop` did not. No tested image matches, so the untested mix is caught here.
 
 `--prefer-index=false` is required. Tested with buildx 0.39.0 and two local
 registries: without it, a plain single-platform image got a new digest; with it,
 both plain images and images with build provenance kept theirs.
 
-### Looking up a version
+### Looking up an image
 
 Only a "not found" answer counts as missing. A login, network or other error stops
 the script and shows Docker's message, so an unreachable registry never looks like
-a free version number.
+a free tag.
 
-Two people pushing the same version at the same moment could both pass this check.
+Two people pushing the same tag at the same moment could both pass this check.
 The docs recommend turning on tag immutability in the registry where it exists.
 
 ## Documentation
 
 **`release-flow.md`**
-- PR: try `local`. Merge with a release label. Pull the tag, build `staging`,
-  deploy, client reviews, copy to `production`, deploy.
-- Staging finds a bug: fix it in a new PR, which gets a new version. Skipped
-  versions in production are normal.
-- Urgent fix while the client is reviewing: branch from the production tag, commit,
-  tag by hand (`v1.4.1`), push the tag, go through staging, then bring the fix into
-  `main`. If that number is taken, use the next free one.
+
+```
+feature/x ── staging-<commit> ── client approves ─┐
+develop ──────────────────────────────────────────┴─ staging-<commit> ─┐
+main ──────────────────────────────────────────────────────────────────┴─ v1.5.0 → production
+```
+
+- **Feature:** branch from `develop`, build it for `staging`, let the client review
+  it, then open a PR into `develop`. Unapproved work stays off `develop`, so it does
+  not block anything.
+- **Release:** build `develop` for `staging` and check everything together. Open a PR
+  from `develop` into `main` with a release label. Merging it creates the version;
+  then run the script for `production`, which copies that image.
+- **Hotfix:** branch from `main`, build it for `staging`, and open a PR into `main`
+  with `release:patch`. Copy it to production, then merge `main` into `develop`.
+- **Rules:** use release labels only on PRs into `main`. Merge into `main` with a
+  merge commit, not a squash, so the branches do not drift apart. Do not add commits
+  to `develop` between the staging check and the merge.
+- **Setup:** create `develop`, make it the default branch so new PRs target it, and
+  keep `branches: [main]` in the project's `release.yml`. `auto-tag.yml` needs no
+  changes.
+
+This repo itself keeps its single `main` branch. It has no staging.
 
 **`kubernetes.md`** builds up `deployment.yaml` part by part: names and labels,
 image, settings, Vault, security, probes, resources. It has a table of what changes
-per environment (registry, version, Vault role and path, hosts, replicas), how to
+per environment (registry, image tag, Vault role and path, hosts, replicas), how to
 apply and roll back, and pinning by digest as a stricter option.
 
 **`website-settings.md`** covers sites that bake their API URL in at build time.
@@ -241,9 +281,11 @@ nothing is built, pushed or downloaded. It covers:
 - **Prompts:** separate settings per environment, old settings file, invalid answers,
   end of input at each question.
 - **Local:** never pushes; allows uncommitted changes.
-- **Staging:** every reason to stop, and the default version on an urgent-fix branch.
-- **Production:** every row of the table, a digest that changes in the copy, and no
-  staging.
+- **Staging:** feature, `develop` and hotfix branches, every reason to stop, and an
+  image that already exists.
+- **Production:** every row of the table, a merge commit with the same files, a
+  release with different files, several matching images, a digest that changes in the
+  copy, and no staging.
 - **Lookup errors:** login and network failures stop everything.
 
 Before release, one real run against two local registries confirms the copy. CI
@@ -255,7 +297,7 @@ validates the templates with a Kubernetes schema checker.
 2. Update the `docker-release-setup` skill to copy the wrapper and call the shared
    `auto-tag.yml` instead of carrying its own copies.
 3. Move the API and job projects over, one PR each: wrapper in, script copy, its test
-   and the local `auto-tag.yml` out.
+   and the local `auto-tag.yml` out. Set up `develop` as described above.
 4. Give the two websites startup settings, then move them over the same way.
 
 This design covers step 1. Steps 2 to 4 follow as separate work.
