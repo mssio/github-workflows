@@ -2,7 +2,9 @@
 # Runs docker/build.sh and its wrapper against throwaway git repos, with a fake
 # `docker` and `curl`. Nothing is built, pushed or downloaded.
 #
-# Usage: bash tests/build.sh
+# Usage: bash tests/build.sh [local|staging|production|wrapper]...
+# With no names it runs every part. Parts are independent, so they can run at
+# the same time in separate processes.
 # BUILD_SH picks the shell that runs the scripts, such as BUILD_SH=dash.
 
 # `$(...)` in single quotes is text to compare, not shell.
@@ -58,6 +60,15 @@ esac
 DOCKER
 chmod +x "$TMP/bin/docker"
 export PATH="$TMP/bin:$PATH"
+
+parts=" ${*:-local staging production wrapper} "
+for part in $parts; do
+  case $part in
+    local | staging | production | wrapper) ;;
+    *) echo "unknown part: $part" >&2; exit 2 ;;
+  esac
+done
+part() { [[ $parts == *" $1 "* ]]; }
 
 # --- helpers -----------------------------------------------------------------
 
@@ -131,7 +142,21 @@ run_raw() { # <input> <command...>: sets $status, $out and $err
 settings() { cat "$P/docker/bin/.build.env"; }
 save() { printf '%s\n' "$@" > "$P/docker/bin/.build.env"; }
 
+R=registry.example.com
+
+commit() { # <file>: commits a new file and pushes the current branch
+  echo "$1" > "$P/$1"
+  g add "$1"
+  g commit -qm "add $1"
+  g push -q origin HEAD
+}
+
+short() { g rev-parse "${1:-HEAD}" | cut -c1-12; }
+builds() { grep -c '^buildx build' <<< "$log"; }
+
 # --- questions, settings and local builds ------------------------------------
+
+if part local; then
 
 new_project
 run local ''
@@ -219,6 +244,111 @@ new_project
 run_raw '' env BUILD_PROJECT_DIR= "$BUILD_SH" "$SCRIPT"
 check 'wrapper only: fails without it' same "$status" 1
 check 'wrapper only: says what to run' has "$err" docker/bin/build.sh
+
+fi
+
+# --- staging -----------------------------------------------------------------
+
+if part staging; then
+
+for branch in feature/x develop release/1.5.0 hotfix/x; do
+  new_project
+  g switch -qc "$branch"
+  commit a
+  run staging $R ''
+  check "staging: $branch succeeds" same "$status" 0
+  check "staging: builds $branch" has_line "$log" \
+    "buildx build --platform linux/amd64 --tag $R/my-app:staging-$(short) --push ."
+  check "staging: shows $branch" has "$out" "Building $branch at $(short) as staging-$(short)"
+  check "staging: shows the digest for $branch" has "$out" 'Digest: sha256:built'
+done
+
+new_project
+g switch -q --detach
+run staging $R ''
+check 'staging: detached HEAD succeeds' same "$status" 0
+check 'staging: detached HEAD is shown' has "$out" "Building commit at $(short)"
+
+new_project
+run staging $R ''
+commit a
+run staging '' ''
+check 'staging: registry is remembered' has_line "$(cat "$IMAGES")" "$R/my-app:staging-$(short) sha256:built"
+check 'staging: production settings stay empty' has_line "$(settings)" PRODUCTION_REGISTRY=
+
+new_project
+run staging https://$R/ ''
+check 'staging: cleans the registry' has_line "$(settings)" STAGING_REGISTRY=$R
+
+new_project
+echo changed > "$P/Dockerfile"
+run staging $R ''
+check 'staging: refuses changed files' same "$status $(builds)" '1 0'
+check 'staging: names changed files' has "$err" Dockerfile
+
+new_project
+: > "$P/notes.txt"
+run staging $R ''
+check 'staging: refuses untracked files' same "$status $(builds)" '1 0'
+check 'staging: names untracked files' has "$err" notes.txt
+
+new_project
+echo '*.local' >> "$P/.gitignore"
+g commit -qam ignore
+g push -q origin main
+: > "$P/a.local"
+run staging $R ''
+check 'staging: allows ignored files' same "$status $(builds)" '0 1'
+
+new_project
+g commit -q --allow-empty -m unpushed
+run staging $R ''
+check 'staging: refuses an unpushed commit' same "$status $(builds)" '1 0'
+check 'staging: says to push it' has "$err" 'git push'
+
+new_project
+rm -rf "$P/.git"
+run staging $R ''
+check 'staging: refuses a folder without git' same "$status $(builds)" '1 0'
+
+new_project
+echo "$R/my-app:staging-$(short) sha256:old" > "$IMAGES"
+run staging $R ''
+check 'staging: does not rebuild an existing image' same "$status $(builds)" '0 0'
+check 'staging: shows the existing digest' has "$out" sha256:old
+
+new_project
+INSPECT_ERROR='failed to authorize: 401 Unauthorized' run staging $R ''
+check 'staging: login error stops' same "$status $(builds)" '1 0'
+check 'staging: login error is shown' has "$err" 'failed to authorize: 401 Unauthorized'
+check 'staging: login error says how to log in' has "$err" "docker login $R"
+
+new_project
+INSPECT_ERROR="dial tcp: lookup $R: no such host" run staging $R ''
+check 'staging: network error stops' same "$status $(builds)" '1 0'
+
+new_project
+INSPECT_ERROR='unexpected status from GET request: 404 Not Found' run staging $R ''
+check 'staging: a 404 that is not about the image stops' same "$status $(builds)" '1 0'
+
+new_project
+rm -rf "$ORIGIN"
+run staging $R ''
+check 'staging: works offline' same "$status $(builds)" '0 1'
+check 'staging: offline warns' has "$err" 'could not reach GitHub'
+
+new_project
+BUILD_FAIL=1 run staging $R ''
+check 'staging: failed build fails' same "$status" 1
+check 'staging: failed build is not reported as pushed' lacks "$out" Pushed
+
+new_project
+run staging
+check 'staging: end of input at registry' same "$status $log" '1 '
+run staging $R
+check 'staging: end of input at name' same "$status $log" '1 '
+
+fi
 
 # -----------------------------------------------------------------------------
 

@@ -105,6 +105,41 @@ save_settings() {
     } > "$SETTINGS_FILE" || die "Could not save $SETTINGS_FILE."
 }
 
+# --- git and registry --------------------------------------------------------
+
+fetch_git() {
+    git fetch --quiet --tags origin 2> /dev/null ||
+        echo "Warning: could not reach GitHub; using the branches and tags known here." >&2
+}
+
+# Stops unless every file is committed, so an image always matches its commit.
+require_clean() {
+    changes=$(git status --porcelain) || die "$BUILD_PROJECT_DIR is not a usable git project."
+    [ -z "$changes" ] || die "These files are not committed:
+$changes
+Commit, ignore or remove them, then try again."
+}
+
+# lookup_image <ref>: puts its digest in $DIGEST, or nothing if there is no such
+# image. Any other error stops the script: a registry that cannot be read must
+# not look like one without the image.
+lookup_image() {
+    if DIGEST=$(docker buildx imagetools inspect "$1" --format '{{.Manifest.Digest}}' 2>&1 < /dev/null); then
+        [ -n "$DIGEST" ] || die "Docker did not report a digest for $1."
+        return
+    fi
+    case "$DIGEST" in
+        *"$1: not found"*) DIGEST="" ;;
+        *) die "Could not check $1:
+$DIGEST
+If this is a login problem, run: docker login ${1%%/*}" ;;
+    esac
+}
+
+staging_tag() { # <commit>
+    printf 'staging-%.12s\n' "$1"
+}
+
 # --- environments ------------------------------------------------------------
 
 # build_image <ref> <--push|--load>
@@ -123,8 +158,35 @@ run_local() {
 }
 
 run_staging() {
-    echo "Not available yet." >&2
-    return 1
+    ask_value "Registry" "$STAGING_REGISTRY"
+    STAGING_REGISTRY=$(clean_registry "$ANSWER")
+    save_settings
+    ask_value "Image name" "${STAGING_REPOSITORY:-$BUILD_IMAGE_NAME}"
+    STAGING_REPOSITORY=$ANSWER
+    save_settings
+
+    fetch_git
+    require_clean
+    commit=$(git rev-parse HEAD) || die "This project has no commits yet."
+    [ -n "$(git branch -r --contains "$commit")" ] ||
+        die "This commit is not on GitHub yet, so nobody else could find its code. Run git push, then try again."
+
+    tag=$(staging_tag "$commit")
+    image="$STAGING_REGISTRY/$STAGING_REPOSITORY:$tag"
+    lookup_image "$image"
+    if [ -n "$DIGEST" ]; then
+        echo "$image is already there. Nothing to build."
+        echo "Digest: $DIGEST"
+        return
+    fi
+
+    branch=$(git symbolic-ref --quiet --short HEAD) || branch=commit
+    echo "Building $branch at ${tag#staging-} as $tag"
+    build_image "$image" --push
+    lookup_image "$image"
+    [ -n "$DIGEST" ] || die "$image was pushed, but the registry does not have it."
+    echo "Pushed $image"
+    echo "Digest: $DIGEST"
 }
 
 run_production() {
