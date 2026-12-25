@@ -1,7 +1,15 @@
 # GitHub Workflows
 
-Workflows shared by my repositories. Each repo adds a small file that calls the
-shared one, so a fix made here reaches all of them.
+What my repositories share to get from a merged PR to a running app. Each repo adds a
+small file that uses the shared one, so a fix made here reaches all of them.
+
+| Part | What it does |
+|---|---|
+| [auto-tag](#auto-tag) | Creates a version when a PR is merged |
+| [Build script](#build-script) | Builds the Docker image and moves it from staging to production |
+| [Kubernetes templates](#kubernetes) | Run the image |
+
+Use only the parts you need. auto-tag works on its own, and with any branches.
 
 ## auto-tag
 
@@ -102,18 +110,50 @@ contains both changes.
   same code is released again as `v2.0.0`, with a warning. `v1.2.4` stays, so tell
   people to skip it or delete it.
 
-### Which version to use
+## Build script
+
+One command asks for the environment and does the rest: `local` builds for your own
+Docker, `staging` pushes the current commit, and `production` copies the image you
+tested on staging.
+
+- [Set up and use it](docs/build-script.md)
+- [Which branch to use when, from feature to production](docs/release-flow.md)
+
+## Kubernetes
+
+- [Writing `deployment.yaml`](docs/kubernetes.md), with [templates](templates/k8s) for
+  an API, a website, a job and a scheduled job
+- [Letting a website read its API address at startup](docs/website-settings.md), so one
+  image works everywhere
+
+## Which version to use
 
 - `@v1` gets fixes automatically. Breaking changes go to `@v2`.
 - `@v1.0.0` never changes.
+- A full commit never changes either, and nobody can move it.
+
+All parts share one version number. These changes are breaking and go to `v2`:
+
+- auto-tag's labels, outputs or permissions
+- the names that a project's `docker/bin/build.sh` passes to the build script
+- the saved build settings, if old files would stop working
+- the format of image tags
+
+A `v2` may be caused by one part only. If you do not use that part, nothing changes for
+you except the number.
 
 ## Working on this repo
 
 ```sh
-bash tests/run.sh
+bash tests/run.sh      # the workflows
+bash tests/build.sh    # the build script
 actionlint
-shellcheck tests/run.sh
+shellcheck tests/run.sh tests/build.sh docker/build.sh templates/docker/build.sh
+kubeconform -strict -summary -kubernetes-version 1.34.0 templates/k8s
 ```
+
+Both test scripts take part names, such as `bash tests/build.sh staging`. This repo is
+public: use placeholders such as `registry.example.com`.
 
 This repo releases itself in the same way: label the PR before merging it.
 
