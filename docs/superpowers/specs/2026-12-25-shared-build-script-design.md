@@ -98,7 +98,7 @@ at the top:
 
 ```sh
 IMAGE_NAME="my-app"   # default image name
-SCRIPT_VERSION="v1"   # or an exact version such as v1.2.0
+SCRIPT_VERSION="v1"   # or an exact version such as v1.2.0, or a full commit
 ```
 
 It then:
@@ -117,6 +117,10 @@ It then:
 
 Projects ignore `docker/bin/.build.env` and `docker/bin/.build-script-*` in both
 `.gitignore` and `.dockerignore`.
+
+`v1` updates automatically. A project that wants to review each change first, as the
+existing workflow users do, pins a full commit instead. Unlike a tag, it cannot be
+moved.
 
 GitHub may serve the old file for a few minutes after a release.
 
@@ -281,7 +285,7 @@ Vault annotations are checked against its current docs while building.
 nothing is built, pushed or downloaded. It covers:
 
 - **Wrapper:** fresh download, offline with and without a saved copy, incomplete
-  download, exact version, project folder with spaces.
+  download, exact version, full commit, project folder with spaces.
 - **Prompts:** separate settings per environment, old settings file, invalid answers,
   end of input at each question.
 - **Local:** never pushes; allows uncommitted changes.
@@ -294,6 +298,24 @@ nothing is built, pushed or downloaded. It covers:
 
 Before release, one real run against two local registries confirms the copy. CI
 validates the templates with a Kubernetes schema checker.
+
+## Existing users
+
+Two repos already use `auto-tag.yml`, both pinned to the `v1.0.0` commit. Nothing
+changes for them:
+
+- `auto-tag.yml` is not edited: same path, labels, outputs and permissions. The
+  existing workflow tests must pass unchanged.
+- `v1.1.0` only adds files. Repos on `@v1` get the same workflow as before; repos
+  pinned to a commit or exact version stay where they are until they change it.
+- The build script and gitflow are optional. `auto-tag.yml` keeps working in repos
+  with a single `main` branch.
+
+Script and workflow share one version number. From now on, these are breaking and
+need `v2`: changing the workflow's labels, outputs or permissions, the names the
+wrapper passes to the script, the saved settings without converting old files, or the
+image tag format. The README says this, and says that a `v2` caused by one part may
+need no changes from users of the other.
 
 ## Rollout
 
