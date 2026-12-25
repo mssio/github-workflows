@@ -16,10 +16,12 @@ jobs:
         run: |
           set -euo pipefail
           bash tests/run.sh
+          bash tests/build.sh
 
       # This image also contains shellcheck.
       - name: Lint
         run: |
           set -euo pipefail
           docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
-          docker run --rm -v "$PWD:/repo" -w /repo --entrypoint shellcheck rhysd/actionlint:1.7.12 tests/run.sh
+          docker run --rm -v "$PWD:/repo" -w /repo --entrypoint shellcheck rhysd/actionlint:1.7.12 \
+            tests/run.sh tests/build.sh docker/build.sh

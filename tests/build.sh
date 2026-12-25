@@ -1,0 +1,226 @@
+#!/usr/bin/env bash
+# Runs docker/build.sh and its wrapper against throwaway git repos, with a fake
+# `docker` and `curl`. Nothing is built, pushed or downloaded.
+#
+# Usage: bash tests/build.sh
+# BUILD_SH picks the shell that runs the scripts, such as BUILD_SH=dash.
+
+# `$(...)` in single quotes is text to compare, not shell.
+# shellcheck disable=SC2016
+
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+SCRIPT=$ROOT/docker/build.sh
+BUILD_SH=${BUILD_SH:-sh}
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+passed=0 failed=0 projects=0
+
+# Keep the developer's own git settings out of the tests.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+export GIT_COMMITTER_DATE='2026-01-01T00:00:00Z' GIT_AUTHOR_DATE='2026-01-01T00:00:00Z'
+
+mkdir "$TMP/bin"
+# Pushed images are "<ref> <digest>" lines in $IMAGES.
+cat > "$TMP/bin/docker" <<'DOCKER'
+#!/usr/bin/env bash
+echo "$*" >> "$DOCKER_LOG"
+digest_of() { awk -v ref="$1" '$1 == ref { digest = $2 } END { print digest }' "$IMAGES"; }
+case "${1:-} ${2:-} ${3:-}" in
+  'buildx build '*)
+    [ "${BUILD_FAIL:-}" != 1 ] || { echo 'ERROR: build failed' >&2; exit 1; }
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --tag) ref=$2 ;;
+        --push) echo "$ref sha256:built" >> "$IMAGES" ;;
+      esac
+      shift
+    done ;;
+  'buildx imagetools inspect')
+    [ "${5:-} ${6:-}" = '--format {{.Manifest.Digest}}' ] ||
+      { echo "fake docker: wrong options: $*" >&2; exit 2; }
+    [ -z "${INSPECT_ERROR:-}" ] || { echo "ERROR: $INSPECT_ERROR" >&2; exit 1; }
+    digest=$(digest_of "$4")
+    [ -n "$digest" ] || { echo "ERROR: $4: not found" >&2; exit 1; }
+    echo "$digest" ;;
+  'buildx imagetools create')
+    shift 3
+    exact=no
+    [ "$1" != --prefer-index=false ] || { exact=yes; shift; }
+    [ "$1" = -t ] || { echo "fake docker: wrong options: $*" >&2; exit 2; }
+    grep -qE "^${3%@*}:[^ ]+ ${3#*@}$" "$IMAGES" || { echo "ERROR: $3: not found" >&2; exit 1; }
+    digest=${COPY_DIGEST:-${3#*@}}
+    [ $exact = yes ] || digest=sha256:changed
+    echo "$2 $digest" >> "$IMAGES" ;;
+  *) echo "fake docker: unexpected: $*" >&2; exit 2 ;;
+esac
+DOCKER
+chmod +x "$TMP/bin/docker"
+export PATH="$TMP/bin:$PATH"
+
+# --- helpers -----------------------------------------------------------------
+
+check() { # <name> <command...>
+  local name=$1
+  shift
+  if "$@"; then
+    passed=$((passed + 1))
+    echo "ok   $name"
+  else
+    failed=$((failed + 1))
+    echo "FAIL $name"
+  fi
+}
+
+same() { # <actual> <expected>
+  [ "$1" = "$2" ] || { printf '     got:  %s\n     want: %s\n' "$1" "$2"; return 1; }
+}
+
+has() { # <text> <part>
+  [[ $1 == *"$2"* ]] || { printf '     got:  %s\n     want part: %s\n' "$1" "$2"; return 1; }
+}
+
+lacks() { # <text> <part>
+  [[ $1 != *"$2"* ]] || { printf '     got:  %s\n     want none of: %s\n' "$1" "$2"; return 1; }
+}
+
+has_line() { # <text> <line>
+  has $'\n'"$1"$'\n' $'\n'"$2"$'\n'
+}
+
+new_project() { # a pushed project at $P, on main
+  projects=$((projects + 1))
+  P="$TMP/my project $projects"
+  ORIGIN=$TMP/origin$projects
+  export DOCKER_LOG=$TMP/docker$projects.log IMAGES=$TMP/images$projects
+  : > "$DOCKER_LOG"
+  : > "$IMAGES"
+  git init -q --bare -b main "$ORIGIN"
+  git init -q -b main "$P"
+  g config user.name Tester
+  g config user.email tester@example.com
+  g remote add origin "$ORIGIN"
+  mkdir -p "$P/docker/bin"
+  : > "$P/Dockerfile"
+  printf '%s\n' 'docker/bin/.build.env' 'docker/bin/.build-script-*' > "$P/.gitignore"
+  g add .
+  g commit -qm first
+  g push -q origin main
+}
+
+g() { git -C "$P" "$@"; }
+
+run() { # <input line...>
+  local input=
+  [ $# -eq 0 ] || input=$(printf '%s\n' "$@"; echo .)
+  run_raw "${input%.}" "$BUILD_SH" "$SCRIPT"
+}
+
+run_raw() { # <input> <command...>: sets $status, $out and $err
+  local input=$1
+  shift
+  mkdir -p "$TMP/elsewhere"
+  out=$(cd "$TMP/elsewhere" && printf '%s' "$input" |
+    BUILD_PROJECT_DIR=$P BUILD_IMAGE_NAME=${NAME-my-app} "$@" 2> "$TMP/err")
+  status=$?
+  err=$(cat "$TMP/err")
+  log=$(cat "$DOCKER_LOG")
+}
+
+settings() { cat "$P/docker/bin/.build.env"; }
+save() { printf '%s\n' "$@" > "$P/docker/bin/.build.env"; }
+
+# --- questions, settings and local builds ------------------------------------
+
+new_project
+run local ''
+check 'local: succeeds' same "$status" 0
+check 'local: builds and loads' same "$log" \
+  'buildx build --platform linux/amd64 --tag my-app:local --load .'
+check 'local: says nothing was pushed' has "$out" 'Built my-app:local. Nothing was pushed.'
+
+new_project
+echo 'FROM scratch' > "$P/Dockerfile"
+run local ''
+check 'local: allows uncommitted changes' same "$status" 0
+check 'local: builds uncommitted changes' has "$log" '--tag my-app:local'
+
+new_project
+run local n other
+check 'local: name is saved' has_line "$(settings)" LOCAL_REPOSITORY=other
+run local ''
+check 'local: name is remembered' has "${log##*$'\n'}" '--tag other:local'
+
+new_project
+others=(STAGING_REGISTRY=s.example.com STAGING_REPOSITORY=s
+  PRODUCTION_REGISTRY=p.example.com PRODUCTION_REPOSITORY=p)
+save "${others[@]}" LOCAL_REPOSITORY=l
+run local n other
+for line in "${others[@]}"; do
+  check "local: keeps $line" has_line "$(settings)" "$line"
+done
+
+new_project
+save REGISTRY=r.example.com REPOSITORY=old
+run local ''
+check 'settings: old registry becomes production' has_line "$(settings)" PRODUCTION_REGISTRY=r.example.com
+check 'settings: old name becomes production' has_line "$(settings)" PRODUCTION_REPOSITORY=old
+check 'settings: old registry key is gone' lacks $'\n'"$(settings)" $'\nREGISTRY='
+check 'settings: old name key is gone' lacks $'\n'"$(settings)" $'\nREPOSITORY='
+
+new_project
+save PRODUCTION_REGISTRY=new.example.com REGISTRY=r.example.com
+run local ''
+check 'settings: new ones beat old ones' has_line "$(settings)" PRODUCTION_REGISTRY=new.example.com
+
+new_project
+BUILD_FAIL=1 run local ''
+check 'local: failed build fails' same "$status" 1
+check 'local: failed build is not reported as built' lacks "$out" Built
+
+new_project
+save 'LOCAL_REPOSITORY=$(touch hacked)'
+run local n my-app
+check 'settings: are not executed' same "$(find "$TMP" -name hacked)" ''
+check 'settings: are shown as text' has "$out" '$(touch hacked)'
+
+new_project
+run '' prod local ''
+check 'environment: asks until valid' same "$status" 0
+check 'environment: has no default' same "$(grep -c 'local, staging or production' <<< "$err")" 2
+
+new_project
+run
+check 'environment: end of input fails' same "$status" 1
+check 'environment: end of input is explained' has "$err" 'Aborted: no input.'
+check 'environment: end of input builds nothing' same "$log" ''
+
+new_project
+run local
+check 'name: end of input fails' same "$status" 1
+check 'name: end of input is explained' has "$err" 'Aborted: no input.'
+check 'name: end of input builds nothing' same "$log" ''
+
+new_project
+run local maybe ''
+check 'answers: asks again' has "$err" 'Please answer y or n.'
+check 'answers: continues' has "$log" '--tag my-app:local'
+
+clean_registry() {
+  "$BUILD_SH" -c "$(sed -n '/^clean_registry()/,/^}/p' "$SCRIPT")"$'\nclean_registry "$1"' sh "$1"
+}
+check 'clean_registry: https and slashes' same "$(clean_registry https://r.example.com//)" r.example.com
+check 'clean_registry: http' same "$(clean_registry http://r.example.com)" r.example.com
+check 'clean_registry: keeps port and path' same \
+  "$(clean_registry r.example.com:5000/team/)" r.example.com:5000/team
+
+new_project
+run_raw '' env BUILD_PROJECT_DIR= "$BUILD_SH" "$SCRIPT"
+check 'wrapper only: fails without it' same "$status" 1
+check 'wrapper only: says what to run' has "$err" docker/bin/build.sh
+
+# -----------------------------------------------------------------------------
+
+echo "$passed passed, $failed failed"
+[ "$failed" -eq 0 ]
