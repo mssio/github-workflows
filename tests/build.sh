@@ -540,6 +540,92 @@ done
 
 fi
 
+# --- wrapper -----------------------------------------------------------------
+
+if part wrapper; then
+
+# Writes $CURL_BODY to the path after --output.
+cat > "$TMP/bin/curl" <<'CURL'
+#!/usr/bin/env bash
+echo "$*" >> "$CURL_LOG"
+[ "${CURL_FAIL:-}" != 1 ] || { echo 'curl: (22) error' >&2; exit 22; }
+while [ $# -gt 0 ]; do
+  [ "$1" != --output ] || cp "$CURL_BODY" "$2"
+  shift
+done
+CURL
+chmod +x "$TMP/bin/curl"
+export CURL_LOG=$TMP/curl.log CURL_BODY=$SCRIPT
+sed '$d' "$SCRIPT" > "$TMP/cut-off.sh"
+
+new_wrapper() { # [sed expression]: a new project with the wrapper in place
+  new_project
+  : > "$CURL_LOG"
+  WRAPPER=$P/docker/bin/build.sh
+  sed "${1:-}" "$ROOT/templates/docker/build.sh" > "$WRAPPER"
+}
+saved() { echo "$P/docker/bin/.build-script-${1:-v1}.sh"; }
+run_wrapper() { # <input line...>
+  local input
+  input=$(printf '%s\n' "$@"; echo .)
+  run_raw "${input%.}" env -u BUILD_PROJECT_DIR -u BUILD_IMAGE_NAME "$BUILD_SH" "$WRAPPER"
+}
+url() { echo "https://raw.githubusercontent.com/mssio/github-workflows/$1/docker/build.sh"; }
+
+new_wrapper
+run_wrapper local ''
+check 'wrapper: succeeds' same "$status" 0
+check 'wrapper: builds' has "$log" '--tag my-app:local'
+check 'wrapper: shows the version' same "${out%%$'\n'*}" 'Using build script v1'
+check 'wrapper: downloads v1' has "$(cat "$CURL_LOG")" "$(url v1)"
+check 'wrapper: saves a copy' cmp "$(saved)" "$SCRIPT"
+check 'wrapper: leaves nothing behind' same "$(g status --porcelain -uall)" '?? docker/bin/build.sh'
+check 'wrapper: leaves no temporary file' same \
+  "$(find "$P/docker/bin" -name '.build-script-*' | wc -l | tr -d ' ')" 1
+CURL_FAIL=1 run_wrapper local ''
+check 'wrapper: works offline with a saved copy' same "$status" 0
+check 'wrapper: offline warns' has "$err" 'saved copy'
+
+new_wrapper
+echo 'echo old' > "$(saved)"
+run_wrapper local ''
+check 'wrapper: replaces an old copy' cmp "$(saved)" "$SCRIPT"
+
+new_wrapper
+CURL_FAIL=1 run_wrapper local ''
+check 'wrapper: offline without a copy stops' same "$status $log" '1 '
+check 'wrapper: offline without a copy is explained' has "$err" 'Could not download'
+
+new_wrapper
+cp "$SCRIPT" "$(saved)"
+CURL_BODY=$TMP/cut-off.sh run_wrapper local ''
+check 'wrapper: ignores an incomplete download' same "$status" 0
+check 'wrapper: keeps the copy after an incomplete download' cmp "$(saved)" "$SCRIPT"
+check 'wrapper: incomplete download warns' has "$err" 'saved copy'
+
+new_wrapper
+CURL_BODY=$TMP/cut-off.sh run_wrapper local ''
+check 'wrapper: incomplete first download stops' same "$status $log" '1 '
+check 'wrapper: incomplete first download is not saved' same \
+  "$(find "$P/docker/bin" -name '.build-script-*')" ''
+
+new_wrapper 's/^SCRIPT_VERSION=.*/SCRIPT_VERSION="v1.2.0"/'
+cp "$SCRIPT" "$(saved v1)"
+CURL_FAIL=1 run_wrapper local ''
+check 'wrapper: never uses a copy of another version' same "$status $log" '1 '
+
+sha=0123456789abcdef0123456789abcdef01234567
+new_wrapper "s/^SCRIPT_VERSION=.*/SCRIPT_VERSION=\"$sha\"/"
+run_wrapper local ''
+check 'wrapper: full commit works' same "$status" 0
+check 'wrapper: downloads the full commit' has "$(cat "$CURL_LOG")" "$(url $sha)"
+
+new_wrapper 's/^IMAGE_NAME=.*/IMAGE_NAME="shop"/'
+run_wrapper local ''
+check 'wrapper: uses the image name' has "$log" '--tag shop:local'
+
+fi
+
 # -----------------------------------------------------------------------------
 
 echo "$passed passed, $failed failed"

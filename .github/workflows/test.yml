@@ -24,4 +24,4 @@ jobs:
           set -euo pipefail
           docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
           docker run --rm -v "$PWD:/repo" -w /repo --entrypoint shellcheck rhysd/actionlint:1.7.12 \
-            tests/run.sh tests/build.sh docker/build.sh
+            tests/run.sh tests/build.sh docker/build.sh templates/docker/build.sh
