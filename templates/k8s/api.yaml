@@ -1,0 +1,75 @@
+# A server that reads its settings from a file written by Vault.
+# How to fill this in: docs/kubernetes.md
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: my-app
+  labels:
+    app: my-app
+spec:
+  replicas: 2  # per environment
+  selector:
+    matchLabels:
+      app: my-app
+  template:
+    metadata:
+      labels:
+        app: my-app
+      annotations:
+        vault.hashicorp.com/agent-inject: "true"
+        vault.hashicorp.com/agent-init-first: "true"
+        vault.hashicorp.com/role: "my-app-role"  # per environment
+        # Log in to Vault with the short-lived token from the volume below.
+        vault.hashicorp.com/agent-service-account-token-volume-name: "vault-token"
+        # Writes /vault/secrets/config.txt.
+        vault.hashicorp.com/agent-inject-secret-config.txt: "secret/data/my-app/config"  # per environment
+        # The path in the first line and DATABASE_HOST differ per environment.
+        vault.hashicorp.com/agent-inject-template-config.txt: |
+          {{- with secret "secret/data/my-app/config" -}}
+          DATABASE_HOST=db.example.internal
+          DATABASE_USERNAME=my-app
+          DATABASE_PASSWORD={{ .Data.data.database_password }}
+          DATABASE_NAME=my_app
+          LISTEN_ADDR=:8080
+          {{- end -}}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: my-app
+      volumes:
+        # A token that only Vault accepts.
+        - name: vault-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: vault
+                  expirationSeconds: 3600
+      containers:
+        - name: my-app
+          image: registry.example.com/my-app:1.0.0  # per environment
+          args: ["--config", "/vault/secrets/config.txt"]
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            # Only checks that the port is open. Once the app has a health endpoint,
+            # use this instead of tcpSocket:
+            #   httpGet:
+            #     path: /healthz
+            #     port: http
+            tcpSocket:
+              port: http
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
