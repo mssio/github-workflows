@@ -29,7 +29,6 @@ explain how to run the resulting image on Kubernetes.
 - Deploying. The script stops once the image is in the registry.
 - Building images in GitHub Actions.
 - A separate staging environment per feature. Staging shows one build at a time.
-- Gitflow's `release/*` branches. `develop` merges straight into `main`.
 - Managing secrets. Kubernetes and Vault do that, outside the image.
 - Service, Ingress, Helm or Kustomize files.
 - Changing the projects themselves (see Rollout).
@@ -65,8 +64,8 @@ For branches, the owner chose gitflow over a single `main` branch:
 - `local` images are loaded into local Docker and never pushed.
 - Production gets a copy of the staging image. A fresh production build is
   offered only if that code was never pushed to staging.
-- Gitflow. Staging images come from `develop`, `feature/*` or `hotfix/*` and get
-  a `staging-<commit>` tag. Only `main` gets version numbers, and only versions go
+- Gitflow. Staging images come from `develop`, `feature/*`, `release/*` or
+  `hotfix/*` and get a `staging-<commit>` tag. Only `main` gets version numbers, and only versions go
   to production.
 - Never overwrite an image. Compare digests after copying.
 - Refuse to push from uncommitted changes or the wrong commit.
@@ -232,11 +231,16 @@ main ─────────────────────────
 - **Release:** build `develop` for `staging` and check everything together. Open a PR
   from `develop` into `main` with a release label. Merging it creates the version;
   then run the script for `production`, which copies that image.
+- **Release branch (optional):** normally `develop` merges straight into `main`. Use
+  `release/*` only when new work must keep joining `develop` during the final check.
+  Branch from `develop`, build it for `staging`, and commit only fixes to it. After
+  each fix, build and check it again. Open the PR into `main` with a release label,
+  copy to production, then merge `main` into `develop`.
 - **Hotfix:** branch from `main`, build it for `staging`, and open a PR into `main`
   with `release:patch`. Copy it to production, then merge `main` into `develop`.
 - **Rules:** use release labels only on PRs into `main`. Merge into `main` with a
   merge commit, not a squash, so the branches do not drift apart. Do not add commits
-  to `develop` between the staging check and the merge.
+  to the branch being released between the staging check and the merge.
 - **Setup:** create `develop`, make it the default branch so new PRs target it, and
   keep `branches: [main]` in the project's `release.yml`. `auto-tag.yml` needs no
   changes.
@@ -281,7 +285,7 @@ nothing is built, pushed or downloaded. It covers:
 - **Prompts:** separate settings per environment, old settings file, invalid answers,
   end of input at each question.
 - **Local:** never pushes; allows uncommitted changes.
-- **Staging:** feature, `develop` and hotfix branches, every reason to stop, and an
+- **Staging:** feature, `develop`, release and hotfix branches, every reason to stop, and an
   image that already exists.
 - **Production:** every row of the table, a merge commit with the same files, a
   release with different files, several matching images, a digest that changes in the
