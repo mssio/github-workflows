@@ -140,6 +140,52 @@ staging_tag() { # <commit>
     printf 'staging-%.12s\n' "$1"
 }
 
+# --- versions ----------------------------------------------------------------
+
+# The highest vX.Y.Z tag. Others, such as v1 or v1.2.3-rc1, do not count.
+latest_version() {
+    git tag --list --sort=-v:refname |
+        grep -E '^v(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$' | sed -n 1p
+}
+
+# Puts the chosen version in $VERSION, without the v.
+ask_version() {
+    latest=$(latest_version)
+    [ -n "$latest" ] || die "This project has no versions yet. Merge a pull request with a release label into main first."
+    if ask_yes_no "Latest version: $latest. Use it?" Y; then
+        VERSION=${latest#v}
+        return
+    fi
+    while :; do
+        printf 'Version: '
+        read_line
+        VERSION=${LINE#v}
+        ! printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || break
+        echo "Invalid version: $LINE. Use a version such as 1.5.0." >&2
+    done
+    git rev-parse --quiet --verify "refs/tags/v$VERSION" > /dev/null ||
+        die "There is no version v$VERSION. Versions are git tags, made when a pull request is merged into main."
+}
+
+# Finds the staging images built from the same files as v$VERSION. Merging into
+# main makes a new commit, so the commits differ while the files do not.
+# $TESTED_DIGEST is the newest one or empty, $ALL_TESTED has all of them.
+find_tested() {
+    TESTED_DIGEST="" ALL_TESTED=""
+    [ -n "$STAGING_REGISTRY" ] || return 0
+    tree=$(git rev-parse "v$VERSION^{tree}") || die "Could not read v$VERSION."
+    commits=$(git log --all --format='%H %T' | awk -v tree="$tree" '$2 == tree { print $1 }')
+    while read -r commit; do
+        [ -n "$commit" ] || continue
+        lookup_image "$STAGING_REGISTRY/$STAGING_REPOSITORY:$(staging_tag "$commit")"
+        [ -n "$DIGEST" ] || continue
+        TESTED_DIGEST=${TESTED_DIGEST:-$DIGEST}
+        ALL_TESTED="$ALL_TESTED $DIGEST"
+    done << COMMITS
+$commits
+COMMITS
+}
+
 # --- environments ------------------------------------------------------------
 
 # build_image <ref> <--push|--load>
@@ -190,8 +236,81 @@ run_staging() {
 }
 
 run_production() {
-    echo "Not available yet." >&2
-    return 1
+    ask_value "Registry" "$PRODUCTION_REGISTRY"
+    PRODUCTION_REGISTRY=$(clean_registry "$ANSWER")
+    save_settings
+    ask_value "Image name" "${PRODUCTION_REPOSITORY:-$BUILD_IMAGE_NAME}"
+    PRODUCTION_REPOSITORY=$ANSWER
+    save_settings
+
+    if [ -z "$STAGING_REGISTRY" ]; then
+        printf 'Staging registry (empty if there is no staging): '
+        read_line
+        STAGING_REGISTRY=$(clean_registry "$LINE")
+        if [ -n "$STAGING_REGISTRY" ]; then
+            save_settings
+            ask_value "Staging image name" "${STAGING_REPOSITORY:-$BUILD_IMAGE_NAME}"
+            STAGING_REPOSITORY=$ANSWER
+            save_settings
+        fi
+    fi
+    STAGING_REPOSITORY=${STAGING_REPOSITORY:-$BUILD_IMAGE_NAME}
+
+    fetch_git
+    ask_version
+    find_tested
+    image="$PRODUCTION_REGISTRY/$PRODUCTION_REPOSITORY:$VERSION"
+    lookup_image "$image"
+
+    if [ -n "$DIGEST" ]; then
+        case "$ALL_TESTED " in
+            *" $DIGEST "*)
+                echo "$image is already there, and it is the image tested on staging."
+                echo "Digest: $DIGEST"
+                return ;;
+        esac
+        die "$image already exists, but it is not an image tested on staging. It was not changed.
+Digest: $DIGEST
+Release a new version instead."
+    elif [ -n "$TESTED_DIGEST" ]; then
+        copy_to_production
+    else
+        build_for_production
+    fi
+}
+
+copy_to_production() {
+    source="$STAGING_REGISTRY/$STAGING_REPOSITORY@$TESTED_DIGEST"
+    echo "Copying $source"
+    # Without --prefer-index=false, Docker may wrap the image and change its digest.
+    docker buildx imagetools create --prefer-index=false -t "$image" "$source" ||
+        die "Copying to $image failed."
+    lookup_image "$image"
+    [ "$DIGEST" = "$TESTED_DIGEST" ] || die "The copy differs from the tested image. Do not deploy $image.
+Tested: $TESTED_DIGEST
+Copied: ${DIGEST:-nothing}"
+    echo "Copied $image"
+    echo "Digest: $DIGEST"
+}
+
+build_for_production() {
+    if [ -n "$STAGING_REGISTRY" ]; then
+        echo "The code of v$VERSION was never on staging. To test it first:
+  1. git switch --detach v$VERSION
+  2. Run this again and choose staging.
+  3. Check it there, then run this again and choose production." >&2
+    fi
+    ask_yes_no "Build $VERSION for production without testing it on staging?" N ||
+        die "Nothing was built."
+
+    [ "$(git rev-parse HEAD)" = "$(git rev-parse "v$VERSION^{commit}")" ] ||
+        die "The current commit is not v$VERSION. Run git switch --detach v$VERSION, then try again."
+    require_clean
+    build_image "$image" --push
+    lookup_image "$image"
+    [ -n "$DIGEST" ] || die "$image was pushed, but the registry does not have it."
+    echo "Pushed $image"
+    echo "Digest: $DIGEST"
 }
 
 load_settings

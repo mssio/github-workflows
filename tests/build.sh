@@ -350,6 +350,196 @@ check 'staging: end of input at name' same "$status $log" '1 '
 
 fi
 
+# --- production --------------------------------------------------------------
+
+if part production; then
+
+S=staging.example.com
+
+release() { # <branch> <version>: merges into main as GitHub does, and tags it
+  g switch -q main
+  g merge -q --no-ff -m "Merge $1" "$1"
+  g tag "$2"
+  g push -q origin main "$2"
+}
+
+staged() { # <commit> <digest>
+  echo "$S/my-app:staging-$(short "$1") $2" >> "$IMAGES"
+}
+
+live() { echo "$R/my-app:$1 $2" >> "$IMAGES"; }
+
+copies() { grep -c '^buildx imagetools create' <<< "$log"; }
+
+result() { echo "$status $(copies) $(builds)"; } # <status> <copies> <builds>
+
+new_release() { # [digest]: v1.5.0 from develop, staged with that digest
+  new_project
+  save STAGING_REGISTRY=$S STAGING_REPOSITORY=my-app \
+    PRODUCTION_REGISTRY=$R PRODUCTION_REPOSITORY=my-app
+  g switch -qc develop
+  commit page
+  [ "${1-sha256:tested}" = '' ] || staged HEAD "${1-sha256:tested}"
+  release develop v1.5.0
+}
+
+pushed() { has_line "$(cat "$IMAGES")" "$1"; }
+
+new_release
+run production '' '' ''
+check 'production: copies, does not build' same "$(result)" '0 1 0'
+check 'production: copies by digest' has_line "$log" \
+  "buildx imagetools create --prefer-index=false -t $R/my-app:1.5.0 $S/my-app@sha256:tested"
+check 'production: keeps the digest' pushed "$R/my-app:1.5.0 sha256:tested"
+check 'production: shows the digest' has "$out" 'Digest: sha256:tested'
+
+new_release
+echo changed > "$P/Dockerfile"
+run production '' '' ''
+check 'production: ignores local changes when copying' same "$(result)" '0 1 0'
+
+new_release
+g switch -qc feature/y
+commit y
+run production '' '' ''
+check 'production: works from another branch' pushed "$R/my-app:1.5.0 sha256:tested"
+
+new_release
+g switch -qc hotfix/x
+commit fix
+staged HEAD sha256:fix
+release hotfix/x v1.5.1
+run production '' '' ''
+check 'production: copies a hotfix' pushed "$R/my-app:1.5.1 sha256:fix"
+
+new_project
+save STAGING_REGISTRY=$S STAGING_REPOSITORY=my-app \
+  PRODUCTION_REGISTRY=$R PRODUCTION_REPOSITORY=my-app
+g switch -qc develop
+commit page
+staged HEAD sha256:older
+GIT_COMMITTER_DATE='2026-01-02T00:00:00Z' release develop v1.5.0
+staged HEAD sha256:newer
+run production '' '' ''
+check 'production: uses the newest match' pushed "$R/my-app:1.5.0 sha256:newer"
+echo "$S/my-app:staging-$(short develop) sha256:older" > "$IMAGES"
+staged HEAD sha256:newer
+live 1.5.0 sha256:older
+: > "$DOCKER_LOG"
+run production '' '' ''
+check 'production: already there from an older match' same "$(result)" '0 0 0'
+
+new_release
+live 1.5.0 sha256:tested
+run production '' '' ''
+check 'production: already there succeeds' same "$(result)" '0 0 0'
+check 'production: already there is said' has "$out" already
+
+new_release
+live 1.5.0 sha256:other
+run production '' '' ''
+check 'production: never overwrites a different image' same "$(result)" '1 0 0'
+
+new_release ''
+live 1.5.0 sha256:other
+run production '' '' '' y
+check 'production: never overwrites without a tested image' same "$(result)" '1 0 0'
+
+new_release
+g switch -qc hotfix/x
+commit fix
+release hotfix/x v1.5.1
+g switch -q develop
+commit more
+staged HEAD sha256:more
+release develop v1.6.0
+run production '' '' '' ''
+check 'production: hotfix not merged back stops' same "$(result)" '1 0 0'
+check 'production: hotfix not merged back is explained' has "$err" 'never on staging'
+
+new_release ''
+run production '' '' '' y
+check 'production: fresh build after a yes' same "$(result)" '0 0 1'
+check 'production: fresh build is pushed' has "$log" "--tag $R/my-app:1.5.0 --push"
+
+new_release ''
+g switch -q develop
+run production '' '' '' y
+check 'production: fresh build needs the right commit' same "$(result)" '1 0 0'
+check 'production: fresh build says how to get it' has "$err" 'git switch --detach v1.5.0'
+
+new_release ''
+: > "$P/notes.txt"
+run production '' '' '' y
+check 'production: fresh build needs a clean project' same "$(result)" '1 0 0'
+check 'production: fresh build names the file' has "$err" notes.txt
+
+new_release ''
+save PRODUCTION_REGISTRY=$R PRODUCTION_REPOSITORY=my-app
+run production '' '' '' '' y
+check 'production: without staging builds' same "$(result)" '0 0 1'
+check 'production: without staging saves none' has_line "$(settings)" STAGING_REGISTRY=
+
+new_release
+save PRODUCTION_REGISTRY=$R PRODUCTION_REPOSITORY=my-app
+run production '' '' https://$S/ '' ''
+check 'production: asks for staging' same "$(result)" '0 1 0'
+check 'production: saves staging' has_line "$(settings)" STAGING_REGISTRY=$S
+
+new_release
+COPY_DIGEST=sha256:bad run production '' '' ''
+check 'production: changed digest fails' same "$status" 1
+check 'production: changed digest shows the tested one' has "$err" sha256:tested
+check 'production: changed digest shows the copied one' has "$err" sha256:bad
+check 'production: changed digest warns' has "$err" 'Do not deploy'
+
+new_release
+for tag in v1 v1.9.0 v1.10.0 v2.0.0-rc1 v01.99.0; do g tag $tag; done
+run production '' '' ''
+check 'production: offers the highest version' has "$out" 'Latest version: v1.10.0. Use it?'
+check 'production: copies the highest version' pushed "$R/my-app:1.10.0 sha256:tested"
+
+new_release
+run production '' '' n 1.5 latest v1.5.0
+check 'production: typed version' pushed "$R/my-app:1.5.0 sha256:tested"
+check 'production: rejects bad versions' same "$(grep -c 'Invalid version' <<< "$err")" 2
+
+new_release
+run production '' '' n 9.9.9 y
+check 'production: version without a tag' same "$(result)" '1 0 0'
+
+new_project
+save STAGING_REGISTRY=$S STAGING_REPOSITORY=my-app \
+  PRODUCTION_REGISTRY=$R PRODUCTION_REPOSITORY=my-app
+run production '' '' 9.9.9
+check 'production: no versions stops' same "$(result)" '1 0 0'
+check 'production: no versions is explained' has "$err" 'no versions yet'
+
+new_release
+INSPECT_ERROR='failed to authorize: 401 Unauthorized' run production '' '' '' y
+check 'production: login error stops' same "$(result)" '1 0 0'
+
+new_release
+rm -rf "$ORIGIN"
+run production '' '' ''
+check 'production: works offline' same "$(result)" '0 1 0'
+check 'production: offline warns' has "$err" 'could not reach GitHub'
+
+new_release ''
+save LOCAL_REPOSITORY=l
+input=()
+for step in "registry:$R" 'name:my-app' "staging registry:$S" 'staging name:my-app' \
+  'version:' 'fresh build:y'; do
+  run production ${input[@]+"${input[@]}"}
+  check "production: end of input at ${step%%:*}" same "$(result)" '1 0 0'
+  check "production: end of input at ${step%%:*} is explained" has "$err" 'Aborted: no input.'
+  save LOCAL_REPOSITORY=l
+  # A value that matches the default is accepted with Enter.
+  case ${step#*:} in my-app) input+=('') ;; *) input+=("${step#*:}") ;; esac
+done
+
+fi
+
 # -----------------------------------------------------------------------------
 
 echo "$passed passed, $failed failed"
