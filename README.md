@@ -41,8 +41,9 @@ re-running; put the label on the next PR instead.
    gh label create release:patch -c 0E8A16 -d "Bump patch version on merge"
    ```
 
-2. Add `.github/workflows/release.yml`. If your default branch is not `main`,
-   change that line, or nothing will run:
+2. Add `.github/workflows/release.yml`. If you release from another branch,
+   change `branches`, or nothing will run. With `develop` and `main`, keep `main`, also
+   if `develop` is the default branch:
 
    ```yaml
    name: Release

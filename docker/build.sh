@@ -108,30 +108,38 @@ save_settings() {
 # --- git and registry --------------------------------------------------------
 
 fetch_git() {
-    git fetch --quiet --tags origin 2> /dev/null ||
-        echo "Warning: could not reach GitHub; using the branches and tags known here." >&2
+    message=$(git fetch --tags origin 2>&1) ||
+        echo "Warning: git fetch failed; using the branches and tags known here.
+$message" >&2
 }
 
 # Stops unless every file is committed, so an image always matches its commit.
 require_clean() {
-    changes=$(git status --porcelain) || die "$BUILD_PROJECT_DIR is not a usable git project."
+    changes=$(git status --porcelain --untracked-files=normal) || die "$BUILD_PROJECT_DIR is not a usable git project."
     [ -z "$changes" ] || die "These files are not committed:
 $changes
 Commit, ignore or remove them, then try again."
+}
+
+require_pushed() { # <commit>
+    [ -n "$(git branch -r --contains "$1")" ] ||
+        die "This commit is not on GitHub yet, so nobody else could find its code. Run git push, then try again."
 }
 
 # lookup_image <ref>: puts its digest in $DIGEST, or nothing if there is no such
 # image. Any other error stops the script: a registry that cannot be read must
 # not look like one without the image.
 lookup_image() {
-    if DIGEST=$(docker buildx imagetools inspect "$1" --format '{{.Manifest.Digest}}' 2>&1 < /dev/null); then
+    if DIGEST=$(docker buildx imagetools inspect "$1" --format '{{.Manifest.Digest}}' 2> "$ERRORS" < /dev/null); then
         [ -n "$DIGEST" ] || die "Docker did not report a digest for $1."
         return
     fi
-    case "$DIGEST" in
-        *"$1: not found"*) DIGEST="" ;;
+    DIGEST=""
+    message=$(cat "$ERRORS")
+    case "$message" in
+        *"$1: not found"*) ;;
         *) die "Could not check $1:
-$DIGEST
+$message
 If this is a login problem, run: docker login ${1%%/*}" ;;
     esac
 }
@@ -165,6 +173,18 @@ ask_version() {
     done
     git rev-parse --quiet --verify "refs/tags/v$VERSION" > /dev/null ||
         die "There is no version v$VERSION. Versions are git tags, made when a pull request is merged into main."
+}
+
+# A version tag can be old, moved or never pushed on this computer. Stops unless it
+# is the same as on GitHub. Without a connection, the tag here has to do.
+require_same_tag() {
+    remote=$(git ls-remote --tags origin "refs/tags/v$VERSION" 2> /dev/null) || return 0
+    [ -n "$remote" ] ||
+        die "The tag v$VERSION is not on GitHub. If it was removed there, run git tag -d v$VERSION. If you made it, push it."
+    [ "$(printf '%s\n' "$remote" | awk '{ print $1 }')" = "$(git rev-parse "refs/tags/v$VERSION")" ] ||
+        die "The tag v$VERSION is not the same as on GitHub. To use the one there, run:
+  git tag -d v$VERSION
+  git fetch --tags origin"
 }
 
 # Finds the staging images built from the same files as v$VERSION. Merging into
@@ -214,8 +234,7 @@ run_staging() {
     fetch_git
     require_clean
     commit=$(git rev-parse HEAD) || die "This project has no commits yet."
-    [ -n "$(git branch -r --contains "$commit")" ] ||
-        die "This commit is not on GitHub yet, so nobody else could find its code. Run git push, then try again."
+    require_pushed "$commit"
 
     tag=$(staging_tag "$commit")
     image="$STAGING_REGISTRY/$STAGING_REPOSITORY:$tag"
@@ -258,6 +277,7 @@ run_production() {
 
     fetch_git
     ask_version
+    require_same_tag
     find_tested
     image="$PRODUCTION_REGISTRY/$PRODUCTION_REPOSITORY:$VERSION"
     lookup_image "$image"
@@ -306,12 +326,17 @@ build_for_production() {
     [ "$(git rev-parse HEAD)" = "$(git rev-parse "v$VERSION^{commit}")" ] ||
         die "The current commit is not v$VERSION. Run git switch --detach v$VERSION, then try again."
     require_clean
+    require_pushed HEAD
     build_image "$image" --push
     lookup_image "$image"
     [ -n "$DIGEST" ] || die "$image was pushed, but the registry does not have it."
     echo "Pushed $image"
     echo "Digest: $DIGEST"
 }
+
+ERRORS=$(mktemp) || die "Could not create a temporary file."
+trap 'rm -f "$ERRORS"' EXIT
+trap 'exit 1' HUP INT TERM
 
 load_settings
 while :; do

@@ -102,6 +102,8 @@ Passwords are not: `docker login` keeps those.
   pushing at the same moment.
 - **A pushed image matches its commit.** Uncommitted, untracked and unpushed work is
   refused.
+- **A version is the one on GitHub.** An old or changed tag on your computer is refused.
+  Without a connection to GitHub, the script warns you and uses the tag it has.
 
 The script cannot see files that Git ignores. If your `Dockerfile` copies the whole
 folder, an ignored file such as `.env` can end up in the image. List such files in
@@ -116,6 +118,7 @@ folder, an ignored file such as `.env` can end up in the image. List such files 
 | `Could not check ...` | Read Docker's message. Usually `docker login`, a VPN or a wrong registry name |
 | `This project has no versions yet` | Merge a PR into `main` with a release label |
 | `There is no version ...` | Check `git tag`; versions are made when a PR is merged into `main` |
+| `The tag ... is not on GitHub` or `not the same as on GitHub` | Your copy of the tag is old or was never pushed. The message says how to fix it |
 | `The code of ... was never on staging` | See [below](#never-on-staging) |
 | `... already exists, but it is not an image tested on staging` | Release a new version. The existing one stays as it is |
 | `The copy differs from the tested image` | Do not deploy that version. Release a new one, and find out what changed it in the registry |

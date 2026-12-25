@@ -9,7 +9,8 @@ IMAGE_NAME="my-app"
 # commit, to decide yourself when to update.
 SCRIPT_VERSION="v1"
 
-BIN_DIR=$(cd "$(dirname "$0")" && pwd) || exit 1
+# An empty CDPATH keeps cd from printing the folder too.
+BIN_DIR=$(CDPATH="" cd -- "$(dirname "$0")" && pwd) || exit 1
 SAVED="$BIN_DIR/.build-script-$SCRIPT_VERSION.sh"
 DOWNLOAD="$SAVED.$$"
 trap 'rm -f "$DOWNLOAD"' EXIT

@@ -43,6 +43,7 @@ case "${1:-} ${2:-} ${3:-}" in
     [ "${5:-} ${6:-}" = '--format {{.Manifest.Digest}}' ] ||
       { echo "fake docker: wrong options: $*" >&2; exit 2; }
     [ -z "${INSPECT_ERROR:-}" ] || { echo "ERROR: $INSPECT_ERROR" >&2; exit 1; }
+    [ -z "${INSPECT_WARNING:-}" ] || echo "$INSPECT_WARNING" >&2
     digest=$(digest_of "$4")
     [ -n "$digest" ] || { echo "ERROR: $4: not found" >&2; exit 1; }
     echo "$digest" ;;
@@ -293,6 +294,12 @@ check 'staging: refuses untracked files' same "$status $(builds)" '1 0'
 check 'staging: names untracked files' has "$err" notes.txt
 
 new_project
+g config status.showUntrackedFiles no
+: > "$P/notes.txt"
+run staging $R ''
+check 'staging: refuses untracked files that git status hides' same "$status $(builds)" '1 0'
+
+new_project
 echo '*.local' >> "$P/.gitignore"
 g commit -qam ignore
 g push -q origin main
@@ -318,6 +325,11 @@ check 'staging: does not rebuild an existing image' same "$status $(builds)" '0 
 check 'staging: shows the existing digest' has "$out" sha256:old
 
 new_project
+echo "$R/my-app:staging-$(short) sha256:old" > "$IMAGES"
+INSPECT_WARNING='WARNING: old config' run staging $R ''
+check 'staging: a Docker warning is not part of the digest' has_line "$out" 'Digest: sha256:old'
+
+new_project
 INSPECT_ERROR='failed to authorize: 401 Unauthorized' run staging $R ''
 check 'staging: login error stops' same "$status $(builds)" '1 0'
 check 'staging: login error is shown' has "$err" 'failed to authorize: 401 Unauthorized'
@@ -335,7 +347,7 @@ new_project
 rm -rf "$ORIGIN"
 run staging $R ''
 check 'staging: works offline' same "$status $(builds)" '0 1'
-check 'staging: offline warns' has "$err" 'could not reach GitHub'
+check 'staging: offline warns' has "$err" 'git fetch failed'
 
 new_project
 BUILD_FAIL=1 run staging $R ''
@@ -495,6 +507,7 @@ check 'production: changed digest warns' has "$err" 'Do not deploy'
 
 new_release
 for tag in v1 v1.9.0 v1.10.0 v2.0.0-rc1 v01.99.0; do g tag $tag; done
+g push -q --tags origin
 run production '' '' ''
 check 'production: offers the highest version' has "$out" 'Latest version: v1.10.0. Use it?'
 check 'production: copies the highest version' pushed "$R/my-app:1.10.0 sha256:tested"
@@ -523,7 +536,40 @@ new_release
 rm -rf "$ORIGIN"
 run production '' '' ''
 check 'production: works offline' same "$(result)" '0 1 0'
-check 'production: offline warns' has "$err" 'could not reach GitHub'
+check 'production: offline warns' has "$err" 'git fetch failed'
+
+new_release
+g switch -q develop
+commit wrong
+staged HEAD sha256:wrong
+g tag -f v1.5.0 > /dev/null
+run production '' '' '' y
+check 'production: tag differs from GitHub' same "$(result)" '1 0 0'
+check 'production: tag differs from GitHub is explained' has "$err" 'not the same as on GitHub'
+
+new_release
+g push -q origin :refs/tags/v1.5.0
+run production '' '' '' y
+check 'production: tag is not on GitHub' same "$(result)" '1 0 0'
+check 'production: tag is not on GitHub is explained' has "$err" 'not on GitHub'
+
+new_release
+g commit -q --allow-empty -m unpushed
+echo new > "$P/page"
+g commit -qam unpushed
+g tag v1.6.0
+rm -rf "$ORIGIN"
+run production '' '' '' y
+check 'production: offline fresh build needs a pushed commit' same "$(result)" '1 0 0'
+check 'production: offline fresh build says to push' has "$err" 'git push'
+
+new_release
+g tag v1
+g push -q origin v1
+git -C "$ORIGIN" tag -f v1 develop~1 > /dev/null
+run production '' '' ''
+check 'production: a moved v1 tag does not matter' same "$(result)" '0 1 0'
+check 'production: a failed fetch shows why' has "$err" 'would clobber existing tag'
 
 new_release ''
 save LOCAL_REPOSITORY=l
@@ -619,6 +665,10 @@ new_wrapper "s/^SCRIPT_VERSION=.*/SCRIPT_VERSION=\"$sha\"/"
 run_wrapper local ''
 check 'wrapper: full commit works' same "$status" 0
 check 'wrapper: downloads the full commit' has "$(cat "$CURL_LOG")" "$(url $sha)"
+
+new_wrapper
+run_raw $'local\n\n' "$BUILD_SH" -c 'cd "$1" && CDPATH=. "$2" docker/bin/build.sh' sh "$P" "$BUILD_SH"
+check 'wrapper: works with CDPATH set' same "$status" 0
 
 new_wrapper 's/^IMAGE_NAME=.*/IMAGE_NAME="shop"/'
 run_wrapper local ''

@@ -179,7 +179,8 @@ Works from any branch and asks for no version. The tag is `staging-` plus the fi
    project has no staging.
 2. Fetch branches and tags, then choose the version. The default is the highest
    `vX.Y.Z` tag. A typed version may omit the `v`; the image tag never has it. Stop
-   if the version has no git tag.
+   if the version has no git tag, or if GitHub answers and its tag is missing or
+   different.
 3. Find the tested image. Merging into `main` creates a new commit, so the version
    and the staging image have different commits. The script lists every commit whose
    files are identical to the version's (same git tree) and looks for their
@@ -199,8 +200,8 @@ Works from any branch and asks for no version. The tag is `staging-` plus the fi
 6. Read the digest back from production. If it differs, fail and say not to deploy
    that version.
 
-A fresh build requires the current commit to be the version tag, with no uncommitted
-or untracked files. Copying uses no local code, so it does not check the working
+A fresh build requires the current commit to be the version tag and to be on GitHub,
+with no uncommitted or untracked files. Copying uses no local code, so it does not check the working
 folder.
 
 If a hotfix was not merged back into `develop`, the release in `main` has files that
